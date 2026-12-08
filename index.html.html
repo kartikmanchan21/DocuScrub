@@ -1,0 +1,1172 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DocuScrub — Zero-Knowledge PDF & Image Redaction Vault</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            obsidian: {
+              950: '#06080d',
+              900: '#0b0f17',
+              850: '#101622',
+              800: '#161f30',
+              700: '#212e45',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- PDF.js (Mozilla) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- pdf-lib -->
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+
+  <style>
+    /* Custom scrollbar & subtle grid background */
+    body {
+      background-color: #06080d;
+      background-image: radial-gradient(rgba(34, 211, 238, 0.05) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0f17;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #212e45;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #22d3ee;
+    }
+
+    /* Prevent accidental touch scroll while drawing on canvas */
+    #redactionCanvas {
+      touch-action: none;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body class="text-slate-200 font-sans min-h-screen flex flex-col selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- Top Navigation / Security Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-obsidian-950/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <!-- Brand Logo -->
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center shadow-lg shadow-cyan-500/10">
+          <svg class="w-5 h-5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="font-bold text-lg tracking-tight text-white">Docu<span class="text-cyan-400">Scrub</span></h1>
+            <span class="hidden sm:inline-block text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">v2.4 Vault</span>
+          </div>
+          <p class="text-xs text-slate-400 hidden md:block">Render-Mask-Flatten Redaction &amp; Metadata Wiper</p>
+        </div>
+      </div>
+
+      <!-- Status Badges & Actions -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
+          <span class="relative flex h-2 w-2">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <span>100% Local &bull; Zero-Upload</span>
+        </div>
+
+        <button id="resetAppBtn" class="hidden px-3 py-1.5 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-slate-300 text-xs font-medium border border-slate-700 transition">
+          New File
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Toast / Status Notification Banner (Replaces alert) -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex flex-col">
+
+    <!-- STEP 1: Initial Upload / Dropzone Screen -->
+    <section id="uploadSection" class="flex-1 flex flex-col items-center justify-center py-8">
+      <div class="max-w-2xl w-full text-center mb-8">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-mono mb-4">
+          <span>CLIENT-SIDE AIRGAP ENGINE</span>
+        </div>
+        <h2 class="text-2xl sm:text-4xl font-bold text-white tracking-tight mb-3">
+          Permanently Destroy Sensitive Data Before Sharing
+        </h2>
+        <p class="text-sm sm:text-base text-slate-400 leading-relaxed">
+          Standard black boxes leave underlying text selectable in PDFs, and photos leak GPS &amp; device serials. DocuScrub rasterizes, pixel-burns, and rebuilds clean files entirely inside your browser RAM.
+        </p>
+      </div>
+
+      <!-- Drag & Drop Card -->
+      <div id="dropZone" class="w-full max-w-2xl rounded-2xl border-2 border-dashed border-slate-700 hover:border-cyan-400/70 bg-obsidian-900/80 hover:bg-obsidian-850/90 transition-all p-8 sm:p-12 text-center cursor-pointer group shadow-2xl">
+        <input type="file" id="fileInput" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" />
+
+        <div class="w-16 h-16 mx-auto mb-5 rounded-2xl bg-obsidian-800 border border-slate-700 group-hover:border-cyan-500/50 group-hover:scale-105 transition flex items-center justify-center">
+          <svg class="w-8 h-8 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+        </div>
+
+        <h3 class="text-lg font-semibold text-white mb-1">Drop your PDF or Image here</h3>
+        <p class="text-xs sm:text-sm text-slate-400 mb-6">Supports <span class="text-slate-200 font-mono">.PDF</span>, <span class="text-slate-200 font-mono">.JPG</span>, <span class="text-slate-200 font-mono">.PNG</span>, <span class="text-slate-200 font-mono">.WEBP</span> &mdash; Processed 100% offline</p>
+
+        <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
+          <button type="button" id="browseBtn" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-obsidian-950 font-semibold text-sm transition shadow-lg shadow-cyan-500/20">
+            Select File from Device
+          </button>
+          <button type="button" id="loadSampleBtn" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-cyan-300 border border-cyan-500/30 font-medium text-sm transition flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+            </svg>
+            <span>Load Sample Sensitive PDF</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Security Guarantees Strip -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl w-full mt-8 text-left">
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-cyan-400 font-mono text-xs font-semibold mb-1">01 / AUTO-PII RADAR</div>
+          <p class="text-xs text-slate-400">Scans PDF text matrices for emails, phones, SSN/Aadhaar IDs, and card numbers.</p>
+        </div>
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-emerald-400 font-mono text-xs font-semibold mb-1">02 / PIXEL BURN</div>
+          <p class="text-xs text-slate-400">Flattens vector layers into high-DPI bitmaps so redacted text cannot be copied.</p>
+        </div>
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-amber-400 font-mono text-xs font-semibold mb-1">03 / METADATA WIPE</div>
+          <p class="text-xs text-slate-400">Strips Author, Creator, XMP streams, EXIF camera data, and resets timestamps.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: Active Redaction & Metadata Studio -->
+    <section id="workspaceSection" class="hidden flex-1 flex flex-col lg:grid lg:grid-cols-12 gap-6">
+
+      <!-- Left / Main Column: Interactive Redaction Viewport (8 cols on desktop) -->
+      <div class="lg:col-span-8 flex flex-col bg-obsidian-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+
+        <!-- Canvas Toolbar -->
+        <div class="p-3 sm:p-4 bg-obsidian-850 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <!-- Page Navigation (PDF) -->
+          <div class="flex items-center gap-2">
+            <button id="prevPageBtn" class="p-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 disabled:opacity-40 disabled:pointer-events-none text-slate-200 border border-slate-700 transition" title="Previous Page">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+              </svg>
+            </button>
+            <span id="pageIndicator" class="text-xs font-mono px-2.5 py-1.5 rounded-lg bg-obsidian-950 border border-slate-800 text-slate-300">
+              Page 1 of 1
+            </span>
+            <button id="nextPageBtn" class="p-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 disabled:opacity-40 disabled:pointer-events-none text-slate-200 border border-slate-700 transition" title="Next Page">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Redaction Mode & Clear Actions -->
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Style Selector: Solid Black vs Pixelate -->
+            <div class="inline-flex rounded-xl bg-obsidian-950 p-1 border border-slate-800">
+              <button id="modeBlackBtn" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">
+                Solid Black
+              </button>
+              <button id="modePixelBtn" class="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">
+                Pixelate
+              </button>
+            </div>
+
+            <button id="clearPageBoxesBtn" class="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-medium transition">
+              Clear Page
+            </button>
+          </div>
+        </div>
+
+        <!-- Helper Instruction Bar -->
+        <div class="px-4 py-2 bg-obsidian-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+          <span>Click &amp; drag anywhere on the document to draw a redaction mask. Click an existing box to remove it.</span>
+          <span id="boxCountBadge" class="font-mono text-cyan-400 font-semibold">0 masks active</span>
+        </div>
+
+        <!-- Scrollable Document Canvas Stage -->
+        <div id="canvasStage" class="flex-1 min-h-[420px] max-h-[72vh] overflow-auto p-4 sm:p-6 flex items-start justify-center bg-obsidian-950/60 relative">
+          <div id="canvasWrapper" class="relative shadow-2xl border border-slate-700/80 rounded-sm overflow-hidden bg-white">
+            <!-- Base Document Canvas (PDF render or Image) -->
+            <canvas id="docCanvas" class="block max-w-full h-auto"></canvas>
+            <!-- Interactive Redaction Overlay Canvas -->
+            <canvas id="redactionCanvas" class="absolute inset-0 w-full h-full"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Auto-PII Tools, Metadata Inspector & Export (4 cols on desktop) -->
+      <div class="lg:col-span-4 flex flex-col gap-5">
+
+        <!-- Card 1: Auto-PII & Keyword Redaction Scanner -->
+        <div id="piiScannerCard" class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <svg class="w-4 h-4 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+              </svg>
+              <span>Auto-PII &amp; Pattern Scanner</span>
+            </h3>
+            <span id="pdfOnlyTag" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">PDF TEXT LAYER</span>
+          </div>
+
+          <p class="text-xs text-slate-400 mb-3">
+            Automatically locate emails, phone numbers, SSNs, 12-digit IDs, and credit cards across all pages.
+          </p>
+
+          <button id="autoScanPiiBtn" class="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500/20 to-emerald-500/20 hover:from-cyan-500/30 hover:to-emerald-500/30 text-cyan-300 border border-cyan-500/40 font-semibold text-xs transition flex items-center justify-center gap-2 mb-3">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+            </svg>
+            <span>Scan &amp; Mask All PII Patterns</span>
+          </button>
+
+          <!-- Custom Keyword Search & Redact -->
+          <div class="pt-3 border-t border-slate-800/80">
+            <label for="customKeywordInput" class="block text-[11px] font-medium text-slate-400 mb-1.5">
+              Redact Custom Word or Phrase
+            </label>
+            <div class="flex gap-2">
+              <input type="text" id="customKeywordInput" placeholder="e.g. John Doe or Account #..." class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-obsidian-950 border border-slate-700 focus:border-cyan-400 focus:outline-none text-xs text-white placeholder-slate-500" />
+              <button id="redactKeywordBtn" class="px-3 py-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-slate-200 border border-slate-700 text-xs font-medium transition shrink-0">
+                Mask
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: Hidden Metadata Leak Inspector -->
+        <div class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+              </svg>
+              <span>Metadata Leak Inspector</span>
+            </h3>
+            <span id="leakCountBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30">
+              INSPECTING
+            </span>
+          </div>
+
+          <div class="overflow-hidden rounded-xl border border-slate-800 bg-obsidian-950/80 mb-3">
+            <table class="w-full text-left border-collapse text-xs">
+              <tbody id="metadataTableBody" class="divide-y divide-slate-800/70 font-mono text-[11px]">
+                <!-- Populated dynamically -->
+              </tbody>
+            </table>
+          </div>
+
+          <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-obsidian-950 border border-slate-800 cursor-pointer">
+            <div>
+              <div class="text-xs font-medium text-slate-200">Wipe All Metadata &amp; Timestamps</div>
+              <div class="text-[10px] text-slate-400">Zeroes Author, Creator, EXIF &amp; resets date to 1970</div>
+            </div>
+            <input type="checkbox" id="wipeMetadataToggle" checked class="w-4 h-4 accent-emerald-500 rounded cursor-pointer" />
+          </label>
+        </div>
+
+        <!-- Card 3: Flatten & Download Clean File -->
+        <div class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-medium text-slate-300">Export DPI Quality</span>
+            <select id="dpiSelect" class="bg-obsidian-950 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-cyan-300 focus:outline-none">
+              <option value="1.5">Standard (150 DPI)</option>
+              <option value="2.2" selected>Crisp (220 DPI)</option>
+              <option value="3.0">Archival (300 DPI)</option>
+            </select>
+          </div>
+
+          <!-- Progress Bar (hidden until export starts) -->
+          <div id="exportProgressWrapper" class="hidden my-3">
+            <div class="flex justify-between text-[11px] font-mono text-cyan-300 mb-1">
+              <span id="exportStatusText">Flattening pages...</span>
+              <span id="exportPercentText">0%</span>
+            </div>
+            <div class="w-full h-2 bg-obsidian-950 rounded-full overflow-hidden border border-slate-800">
+              <div id="exportProgressBar" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <button id="exportCleanBtn" class="w-full mt-2 py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-obsidian-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+            </svg>
+            <span>Flatten &amp; Download Scrubbed File</span>
+          </button>
+          <p class="text-[10px] text-center text-slate-500 mt-2 font-mono">
+            Output: <span id="outputFilenamePreview" class="text-slate-400">scrubbed_document.pdf</span>
+          </p>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Configure PDF.js Web Worker from CDN
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    /**
+     * Global Application State
+     * Stores normalized redaction coordinates [0..1] per page so zoom/DPI changes never drift.
+     */
+    const state = {
+      fileType: null,         // 'pdf' | 'image'
+      originalFileName: '',
+      fileSizeBytes: 0,
+      pdfDoc: null,           // PDF.js document proxy
+      totalPages: 1,
+      currentPage: 1,
+      imageElement: null,     // Loaded HTMLImageElement if fileType === 'image'
+      redactionStyle: 'black', // 'black' | 'pixelate'
+      // Map<number, Array<{ x: number, y: number, w: number, h: number, style: string }>>
+      redactions: new Map(),
+      isDrawing: false,
+      dragStart: { x: 0, y: 0 },
+      dragCurrent: { x: 0, y: 0 }
+    };
+
+    // DOM References
+    const els = {
+      uploadSection: document.getElementById('uploadSection'),
+      workspaceSection: document.getElementById('workspaceSection'),
+      dropZone: document.getElementById('dropZone'),
+      fileInput: document.getElementById('fileInput'),
+      browseBtn: document.getElementById('browseBtn'),
+      loadSampleBtn: document.getElementById('loadSampleBtn'),
+      resetAppBtn: document.getElementById('resetAppBtn'),
+
+      docCanvas: document.getElementById('docCanvas'),
+      redactionCanvas: document.getElementById('redactionCanvas'),
+      prevPageBtn: document.getElementById('prevPageBtn'),
+      nextPageBtn: document.getElementById('nextPageBtn'),
+      pageIndicator: document.getElementById('pageIndicator'),
+      modeBlackBtn: document.getElementById('modeBlackBtn'),
+      modePixelBtn: document.getElementById('modePixelBtn'),
+      clearPageBoxesBtn: document.getElementById('clearPageBoxesBtn'),
+      boxCountBadge: document.getElementById('boxCountBadge'),
+
+      piiScannerCard: document.getElementById('piiScannerCard'),
+      autoScanPiiBtn: document.getElementById('autoScanPiiBtn'),
+      customKeywordInput: document.getElementById('customKeywordInput'),
+      redactKeywordBtn: document.getElementById('redactKeywordBtn'),
+
+      metadataTableBody: document.getElementById('metadataTableBody'),
+      leakCountBadge: document.getElementById('leakCountBadge'),
+      wipeMetadataToggle: document.getElementById('wipeMetadataToggle'),
+
+      dpiSelect: document.getElementById('dpiSelect'),
+      exportCleanBtn: document.getElementById('exportCleanBtn'),
+      exportProgressWrapper: document.getElementById('exportProgressWrapper'),
+      exportStatusText: document.getElementById('exportStatusText'),
+      exportPercentText: document.getElementById('exportPercentText'),
+      exportProgressBar: document.getElementById('exportProgressBar'),
+      outputFilenamePreview: document.getElementById('outputFilenamePreview'),
+      toastContainer: document.getElementById('toastContainer')
+    };
+
+    /**
+     * Non-blocking Toast Notification Helper (replaces alert())
+     */
+    function showToast(message, type = 'info') {
+      const colors = {
+        info: 'border-cyan-500/40 bg-obsidian-900 text-cyan-200',
+        success: 'border-emerald-500/40 bg-obsidian-900 text-emerald-300',
+        warn: 'border-amber-500/40 bg-obsidian-900 text-amber-300',
+        error: 'border-rose-500/40 bg-obsidian-900 text-rose-300'
+      };
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-2xl text-xs font-medium flex items-center justify-between gap-3 transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
+      els.toastContainer.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(8px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 3600);
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 B';
+      const k = 1024;
+      const sizes = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    /**
+     * Generates an in-memory sensitive PDF using pdf-lib so users can immediately
+     * test PII scanning, metadata leak inspection, and flattening without an external file.
+     */
+    async function generateSampleSensitivePdf() {
+      try {
+        const { PDFDocument, StandardFonts, rgb } = PDFLib;
+        const doc = await PDFDocument.create();
+
+        // Inject realistic metadata leaks
+        doc.setTitle('Confidential_Employee_Onboarding_2026');
+        doc.setAuthor('Sarah Jenkins (HR Director - Internal Workstation #44)');
+        doc.setSubject('Tax & Direct Deposit Authorization');
+        doc.setCreator('Adobe Acrobat Pro DC 24.0.1 (macOS 14.5)');
+        doc.setProducer('Mac OS X 14.5 Quartz PDFContext');
+        doc.setCreationDate(new Date('2026-11-14T09:42:11Z'));
+        doc.setModificationDate(new Date('2026-12-01T16:18:05Z'));
+
+        const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+        const fontReg = await doc.embedFont(StandardFonts.Helvetica);
+
+        // Page 1
+        const page1 = doc.addPage([612, 792]);
+        page1.drawRectangle({ x: 40, y: 710, width: 532, height: 42, color: rgb(0.08, 0.12, 0.2) });
+        page1.drawText('INTERNAL HR & PAYROLL VERIFICATION RECORD', {
+          x: 55, y: 726, size: 13, font: fontBold, color: rgb(1, 1, 1)
+        });
+
+        const linesP1 = [
+          { label: 'Document Classification:', val: 'STRICTLY CONFIDENTIAL - DO NOT DISTRIBUTE', bold: true },
+          { label: 'Employee Full Name:', val: 'Marcus Vance' },
+          { label: 'Personal Email:', val: 'marcus.vance89@protonmail.com' },
+          { label: 'Mobile Phone:', val: '+1 (415) 890-3419' },
+          { label: 'National ID / Aadhaar:', val: '4829 7710 9342' },
+          { label: 'Social Security No:', val: '555-48-9921' },
+          { label: 'Corporate Card on File:', val: '4532-8910-4421-9088' },
+          { label: 'Home Street Address:', val: '742 Evergreen Terrace, Apt 4B, San Francisco, CA 94107' },
+        ];
+
+        let yCursor = 665;
+        for (const item of linesP1) {
+          page1.drawText(item.label, { x: 55, y: yCursor, size: 11, font: fontBold, color: rgb(0.2, 0.25, 0.35) });
+          page1.drawText(item.val, { x: 220, y: yCursor, size: 11, font: item.bold ? fontBold : fontReg, color: rgb(0.05, 0.05, 0.05) });
+          yCursor -= 32;
+        }
+
+        page1.drawText('Notes: Approved for Tier-3 Vault clearance by supervisor.', {
+          x: 55, y: 370, size: 10, font: fontReg, color: rgb(0.3, 0.3, 0.3)
+        });
+
+        // Page 2
+        const page2 = doc.addPage([612, 792]);
+        page2.drawText('PAGE 2 — EMERGENCY CONTACT & WIRE ROUTING', {
+          x: 55, y: 720, size: 13, font: fontBold, color: rgb(0.1, 0.15, 0.25)
+        });
+        page2.drawText('Emergency Contact Email: elena.vance.family@gmail.com', {
+          x: 55, y: 675, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+        page2.drawText('Backup Phone Number: 650-442-8812', {
+          x: 55, y: 645, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+        page2.drawText('Audit Token ID: 9912-4401-8823', {
+          x: 55, y: 615, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+
+        const pdfBytes = await doc.save();
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        const sampleFile = new File([blob], 'Confidential_HR_Record_2026.pdf', { type: 'application/pdf' });
+        await handleUploadedFile(sampleFile);
+        showToast('Sample sensitive PDF loaded with embedded PII & metadata leaks.', 'info');
+      } catch (err) {
+        console.error(err);
+        showToast('Failed to generate sample PDF: ' + err.message, 'error');
+      }
+    }
+
+    /**
+     * Entry point for handling either an uploaded PDF or Image file
+     */
+    async function handleUploadedFile(file) {
+      if (!file) return;
+
+      // Reset state
+      state.redactions.clear();
+      state.currentPage = 1;
+      state.originalFileName = file.name;
+      state.fileSizeBytes = file.size;
+
+      const baseName = file.name.replace(/\.[^/.]+$/, '');
+
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        state.fileType = 'pdf';
+        els.outputFilenamePreview.textContent = `scrubbed_${baseName}.pdf`;
+        els.piiScannerCard.classList.remove('opacity-50', 'pointer-events-none');
+
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+        state.pdfDoc = await loadingTask.promise;
+        state.totalPages = state.pdfDoc.numPages;
+
+        await inspectPdfMetadata(state.pdfDoc, file);
+        switchToWorkspace();
+        await renderCurrentView();
+      } else if (file.type.startsWith('image/')) {
+        state.fileType = 'image';
+        state.pdfDoc = null;
+        state.totalPages = 1;
+        els.outputFilenamePreview.textContent = `scrubbed_${baseName}.png`;
+        els.piiScannerCard.classList.add('opacity-50', 'pointer-events-none');
+
+        const imgUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = async () => {
+          state.imageElement = img;
+          await inspectImageMetadata(file, img);
+          switchToWorkspace();
+          await renderCurrentView();
+          URL.revokeObjectURL(imgUrl);
+        };
+        img.src = imgUrl;
+      } else {
+        showToast('Unsupported file type. Please upload a PDF, JPG, PNG, or WEBP.', 'error');
+      }
+    }
+
+    function switchToWorkspace() {
+      els.uploadSection.classList.add('hidden');
+      els.workspaceSection.classList.remove('hidden');
+      els.resetAppBtn.classList.remove('hidden');
+    }
+
+    /**
+     * Extract & display PDF Info Dictionary + XMP metadata leaks
+     */
+    async function inspectPdfMetadata(pdfDoc, file) {
+      const meta = await pdfDoc.getMetadata().catch(() => ({ info: {} }));
+      const info = meta.info || {};
+
+      const rows = [
+        { key: 'File Name', val: file.name, leak: false },
+        { key: 'File Size', val: `${formatBytes(file.size)} (${pdfDoc.numPages} pages)`, leak: false },
+        { key: 'Title', val: info.Title || '—', leak: Boolean(info.Title) },
+        { key: 'Author', val: info.Author || '—', leak: Boolean(info.Author) },
+        { key: 'Creator App', val: info.Creator || '—', leak: Boolean(info.Creator) },
+        { key: 'PDF Producer', val: info.Producer || '—', leak: Boolean(info.Producer) },
+        { key: 'Created Date', val: formatPdfDate(info.CreationDate), leak: Boolean(info.CreationDate) },
+        { key: 'Modified Date', val: formatPdfDate(info.ModDate), leak: Boolean(info.ModDate) },
+      ];
+
+      renderMetadataRows(rows);
+    }
+
+    /**
+     * Inspect Image EXIF / binary header markers & dimensions
+     */
+    async function inspectImageMetadata(file, img) {
+      const buffer = await file.slice(0, 65536).arrayBuffer();
+      const view = new DataView(buffer);
+      let hasExif = false;
+      let hasXmp = false;
+
+      // Scan header bytes for EXIF / XMP signatures
+      const headerText = new TextDecoder('latin1').decode(new Uint8Array(buffer));
+      if (headerText.includes('Exif')) hasExif = true;
+      if (headerText.includes('http://ns.adobe.com/xap/') || headerText.includes('XML:com.adobe.xmp')) hasXmp = true;
+
+      const rows = [
+        { key: 'File Name', val: file.name, leak: false },
+        { key: 'Dimensions', val: `${img.naturalWidth} × ${img.naturalHeight} px`, leak: false },
+        { key: 'File Size', val: formatBytes(file.size), leak: false },
+        { key: 'EXIF / GPS Block', val: hasExif ? 'DETECTED (Camera/GPS Data)' : 'None detected', leak: hasExif },
+        { key: 'XMP Edit History', val: hasXmp ? 'DETECTED (Software Tags)' : 'None detected', leak: hasXmp },
+        { key: 'Last Modified', val: new Date(file.lastModified).toUTCString(), leak: true },
+      ];
+
+      renderMetadataRows(rows);
+    }
+
+    function formatPdfDate(raw) {
+      if (!raw) return '—';
+      // Parse PDF date string format D:YYYYMMDDHHmmSS
+      const match = String(raw).match(/D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/);
+      if (match) {
+        return `${match[1]}-${match[2]}-${match[3]} ${match[4] || '00'}:${match[5] || '00'} UTC`;
+      }
+      return String(raw);
+    }
+
+    function renderMetadataRows(rows) {
+      let leakCount = 0;
+      els.metadataTableBody.innerHTML = rows.map(row => {
+        if (row.leak) leakCount++;
+        const valColor = row.leak ? 'text-amber-300 font-semibold' : 'text-slate-300';
+        const badge = row.leak
+          ? `<span class="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5"></span>`
+          : '';
+        return `
+          <tr class="hover:bg-slate-900/60">
+            <td class="py-2 px-3 text-slate-400 whitespace-nowrap align-top">${escapeHtml(row.key)}</td>
+            <td class="py-2 px-3 ${valColor} break-all">${badge}${escapeHtml(row.val)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      if (leakCount > 0) {
+        els.leakCountBadge.textContent = `${leakCount} LEAKS FOUND`;
+        els.leakCountBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40';
+      } else {
+        els.leakCountBadge.textContent = 'CLEAN HEADER';
+        els.leakCountBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
+      }
+    }
+
+    /**
+     * Renders the current PDF page or Image onto docCanvas, sizes redactionCanvas to match,
+     * and redraws all active redaction boxes.
+     */
+    async function renderCurrentView() {
+      updatePageControls();
+
+      const docCtx = els.docCanvas.getContext('2d');
+
+      if (state.fileType === 'pdf' && state.pdfDoc) {
+        const page = await state.pdfDoc.getPage(state.currentPage);
+        // Render preview at crisp 1.5x scale
+        const viewport = page.getViewport({ scale: 1.5 });
+        els.docCanvas.width = viewport.width;
+        els.docCanvas.height = viewport.height;
+
+        await page.render({ canvasContext: docCtx, viewport }).promise;
+      } else if (state.fileType === 'image' && state.imageElement) {
+        els.docCanvas.width = state.imageElement.naturalWidth;
+        els.docCanvas.height = state.imageElement.naturalHeight;
+        docCtx.drawImage(state.imageElement, 0, 0);
+      }
+
+      // Sync overlay canvas internal resolution to match document canvas
+      els.redactionCanvas.width = els.docCanvas.width;
+      els.redactionCanvas.height = els.docCanvas.height;
+
+      redrawRedactionOverlay();
+    }
+
+    function updatePageControls() {
+      els.pageIndicator.textContent = `Page ${state.currentPage} of ${state.totalPages}`;
+      els.prevPageBtn.disabled = state.currentPage <= 1;
+      els.nextPageBtn.disabled = state.currentPage >= state.totalPages;
+      updateBoxCounter();
+    }
+
+    function updateBoxCounter() {
+      let total = 0;
+      for (const boxes of state.redactions.values()) {
+        total += boxes.length;
+      }
+      const pageBoxes = (state.redactions.get(state.currentPage) || []).length;
+      els.boxCountBadge.textContent = `${pageBoxes} on page (${total} total)`;
+    }
+
+    /**
+     * Draws redaction boxes onto the interactive overlay canvas (preview mode)
+     */
+    function redrawRedactionOverlay() {
+      const canvas = els.redactionCanvas;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const pageBoxes = state.redactions.get(state.currentPage) || [];
+
+      for (const box of pageBoxes) {
+        const px = box.x * canvas.width;
+        const py = box.y * canvas.height;
+        const pw = box.w * canvas.width;
+        const ph = box.h * canvas.height;
+
+        if (box.style === 'pixelate') {
+          applyPixelateEffect(els.docCanvas, ctx, px, py, pw, ph);
+        } else {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(px, py, pw, ph);
+        }
+
+        // Subtle security border so user can distinguish & click boxes easily in preview
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+        ctx.lineWidth = Math.max(1.5, canvas.width * 0.002);
+        ctx.strokeRect(px, py, pw, ph);
+      }
+
+      // Draw active drag preview rectangle
+      if (state.isDrawing) {
+        const rect = normalizeRect(state.dragStart, state.dragCurrent);
+        const px = rect.x * canvas.width;
+        const py = rect.y * canvas.height;
+        const pw = rect.w * canvas.width;
+        const ph = rect.h * canvas.height;
+
+        ctx.fillStyle = state.redactionStyle === 'pixelate'
+          ? 'rgba(34, 211, 238, 0.25)'
+          : 'rgba(0, 0, 0, 0.85)';
+        ctx.fillRect(px, py, pw, ph);
+
+        ctx.strokeStyle = '#22d3ee';
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px, py, pw, ph);
+        ctx.setLineDash([]);
+      }
+    }
+
+    /**
+     * Pixelates a region from sourceCanvas onto targetCtx
+     */
+    function applyPixelateEffect(sourceCanvas, targetCtx, x, y, w, h) {
+      if (w < 2 || h < 2) return;
+      const blockSize = Math.max(8, Math.floor(Math.min(w, h) / 4));
+      const tempCanvas = document.createElement('canvas');
+      const cols = Math.max(1, Math.floor(w / blockSize));
+      const rows = Math.max(1, Math.floor(h / blockSize));
+      tempCanvas.width = cols;
+      tempCanvas.height = rows;
+
+      const tCtx = tempCanvas.getContext('2d');
+      tCtx.imageSmoothingEnabled = false;
+      tCtx.drawImage(sourceCanvas, x, y, w, h, 0, 0, cols, rows);
+
+      targetCtx.save();
+      targetCtx.imageSmoothingEnabled = false;
+      targetCtx.drawImage(tempCanvas, 0, 0, cols, rows, x, y, w, h);
+      targetCtx.restore();
+    }
+
+    function normalizeRect(p1, p2) {
+      return {
+        x: Math.min(p1.x, p2.x),
+        y: Math.min(p1.y, p2.y),
+        w: Math.abs(p2.x - p1.x),
+        h: Math.abs(p2.y - p1.y)
+      };
+    }
+
+    /**
+     * Convert pointer event clientX/Y into normalized [0..1] coordinates relative to canvas
+     */
+    function getNormalizedPointerPos(evt) {
+      const rect = els.redactionCanvas.getBoundingClientRect();
+      const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+      const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+      return {
+        x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+      };
+    }
+
+    // Canvas Pointer Handlers (Mouse & Touch)
+    function onPointerDown(evt) {
+      evt.preventDefault();
+      const pos = getNormalizedPointerPos(evt);
+      state.isDrawing = true;
+      state.dragStart = pos;
+      state.dragCurrent = pos;
+    }
+
+    function onPointerMove(evt) {
+      if (!state.isDrawing) return;
+      evt.preventDefault();
+      state.dragCurrent = getNormalizedPointerPos(evt);
+      redrawRedactionOverlay();
+    }
+
+    function onPointerUp(evt) {
+      if (!state.isDrawing) return;
+      state.isDrawing = false;
+
+      const rect = normalizeRect(state.dragStart, state.dragCurrent);
+      const pageBoxes = state.redactions.get(state.currentPage) || [];
+
+      // If drag was tiny (a simple click), check if user clicked an existing box to delete it
+      if (rect.w < 0.008 && rect.h < 0.008) {
+        const clickX = state.dragStart.x;
+        const clickY = state.dragStart.y;
+        const hitIndex = pageBoxes.findLastIndex(
+          b => clickX >= b.x && clickX <= b.x + b.w && clickY >= b.y && clickY <= b.y + b.h
+        );
+        if (hitIndex !== -1) {
+          pageBoxes.splice(hitIndex, 1);
+          state.redactions.set(state.currentPage, pageBoxes);
+          updateBoxCounter();
+          redrawRedactionOverlay();
+          showToast('Redaction mask removed.', 'info');
+          return;
+        }
+      } else {
+        // Commit new redaction box
+        pageBoxes.push({
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          style: state.redactionStyle
+        });
+        state.redactions.set(state.currentPage, pageBoxes);
+        updateBoxCounter();
+      }
+
+      redrawRedactionOverlay();
+    }
+
+    els.redactionCanvas.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('mousemove', onPointerMove);
+    window.addEventListener('mouseup', onPointerUp);
+
+    els.redactionCanvas.addEventListener('touchstart', onPointerDown, { passive: false });
+    els.redactionCanvas.addEventListener('touchmove', onPointerMove, { passive: false });
+    els.redactionCanvas.addEventListener('touchend', onPointerUp);
+
+    /**
+     * Auto-PII Scanner & Custom Keyword Scanner across all PDF pages
+     * Extracts text items and transforms coordinates into normalized [0..1] page percentages.
+     */
+    async function scanPdfForMatches(regexList, labelDescription) {
+      if (state.fileType !== 'pdf' || !state.pdfDoc) return;
+
+      let totalMatches = 0;
+
+      for (let pageNum = 1; pageNum <= state.totalPages; pageNum++) {
+        const page = await state.pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 1.0 });
+        const textContent = await page.getTextContent();
+        const existingBoxes = state.redactions.get(pageNum) || [];
+
+        for (const item of textContent.items) {
+          const text = item.str;
+          if (!text || !text.trim()) continue;
+
+          const matched = regexList.some(rx => {
+            rx.lastIndex = 0;
+            return rx.test(text);
+          });
+
+          if (matched) {
+            // Transform PDF space coordinates to top-left canvas space
+            const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+            const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(tx[3]) || 12;
+            const itemWidth = item.width * viewport.scale;
+
+            const normX = Math.max(0, (tx[4] - 2) / viewport.width);
+            const normY = Math.max(0, (tx[5] - fontHeight * 0.88) / viewport.height);
+            const normW = Math.min(1 - normX, (itemWidth + 4) / viewport.width);
+            const normH = Math.min(1 - normY, (fontHeight * 1.2) / viewport.height);
+
+            // Avoid duplicate overlapping boxes
+            const isDuplicate = existingBoxes.some(
+              b => Math.abs(b.x - normX) < 0.005 && Math.abs(b.y - normY) < 0.005
+            );
+
+            if (!isDuplicate) {
+              existingBoxes.push({
+                x: normX,
+                y: normY,
+                w: normW,
+                h: normH,
+                style: state.redactionStyle
+              });
+              totalMatches++;
+            }
+          }
+        }
+
+        state.redactions.set(pageNum, existingBoxes);
+      }
+
+      updateBoxCounter();
+      redrawRedactionOverlay();
+
+      if (totalMatches > 0) {
+        showToast(`Masked ${totalMatches} ${labelDescription} across ${state.totalPages} page(s).`, 'success');
+      } else {
+        showToast(`No new ${labelDescription} found in text layer.`, 'warn');
+      }
+    }
+
+    // Button: Scan & Mask All PII Patterns
+    els.autoScanPiiBtn.addEventListener('click', () => {
+      const piiPatterns = [
+        /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,                 // Email addresses
+        /(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g,       // Phone numbers
+        /\b\d{3}-\d{2}-\d{4}\b/g,                                         // US SSN
+        /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g,                               // 12-digit ID / Aadhaar
+        /\b(?:\d[ -]*?){13,16}\b/g                                        // Credit / Debit cards
+      ];
+      scanPdfForMatches(piiPatterns, 'sensitive PII items');
+    });
+
+    // Button: Redact Custom Keyword or Phrase
+    els.redactKeywordBtn.addEventListener('click', () => {
+      const raw = els.customKeywordInput.value.trim();
+      if (!raw) {
+        showToast('Enter a word or phrase to mask.', 'warn');
+        return;
+      }
+      const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const customRegex = new RegExp(escaped, 'gi');
+      scanPdfForMatches([customRegex], `matches for "${raw}"`);
+    });
+
+    /**
+     * Permanent Render-Mask-Flatten Export Engine
+     * Renders at high DPI, burns redactions directly onto pixels, destroys vector text,
+     * and constructs a fresh metadata-wiped PDF (or clean PNG for image uploads).
+     */
+    async function exportScrubbedDocument() {
+      els.exportCleanBtn.disabled = true;
+      els.exportProgressWrapper.classList.remove('hidden');
+
+      const dpiScale = parseFloat(els.dpiSelect.value) || 2.2;
+      const wipeMeta = els.wipeMetadataToggle.checked;
+      const baseName = state.originalFileName.replace(/\.[^/.]+$/, '');
+
+      try {
+        if (state.fileType === 'image' && state.imageElement) {
+          updateProgress(40, 'Burning redaction masks & stripping EXIF...');
+          const offCanvas = document.createElement('canvas');
+          offCanvas.width = state.imageElement.naturalWidth;
+          offCanvas.height = state.imageElement.naturalHeight;
+          const ctx = offCanvas.getContext('2d');
+
+          ctx.drawImage(state.imageElement, 0, 0);
+          burnBoxesOntoCanvas(offCanvas, ctx, state.redactions.get(1) || []);
+
+          updateProgress(85, 'Encoding clean PNG...');
+          offCanvas.toBlob((blob) => {
+            triggerDownload(blob, `scrubbed_${baseName}.png`);
+            finishExportUI('Clean EXIF-stripped image downloaded!');
+          }, 'image/png');
+          return;
+        }
+
+        // PDF Render-Mask-Flatten Pipeline
+        const { PDFDocument } = PDFLib;
+        const cleanDoc = await PDFDocument.create();
+
+        if (wipeMeta) {
+          cleanDoc.setTitle('');
+          cleanDoc.setAuthor('');
+          cleanDoc.setSubject('');
+          cleanDoc.setKeywords([]);
+          cleanDoc.setProducer('');
+          cleanDoc.setCreator('');
+          cleanDoc.setCreationDate(new Date(0));
+          cleanDoc.setModificationDate(new Date(0));
+        }
+
+        for (let pageNum = 1; pageNum <= state.totalPages; pageNum++) {
+          const pct = Math.round(((pageNum - 1) / state.totalPages) * 85);
+          updateProgress(pct, `Flattening page ${pageNum} of ${state.totalPages}...`);
+
+          const page = await state.pdfDoc.getPage(pageNum);
+          const viewport = page.getViewport({ scale: dpiScale });
+
+          const offCanvas = document.createElement('canvas');
+          offCanvas.width = viewport.width;
+          offCanvas.height = viewport.height;
+          const ctx = offCanvas.getContext('2d');
+
+          // 1. Render original vector PDF page into raw pixels
+          await page.render({ canvasContext: ctx, viewport }).promise;
+
+          // 2. Permanently burn redaction masks into pixel buffer
+          const pageBoxes = state.redactions.get(pageNum) || [];
+          burnBoxesOntoCanvas(offCanvas, ctx, pageBoxes);
+
+          // 3. Export flattened JPEG (destroys underlying text streams & hidden layers)
+          const jpgDataUrl = offCanvas.toDataURL('image/jpeg', 0.92);
+          const embeddedImg = await cleanDoc.embedJpg(jpgDataUrl);
+
+          // Preserve standard point dimensions (72 DPI base)
+          const origViewport = page.getViewport({ scale: 1.0 });
+          const newPage = cleanDoc.addPage([origViewport.width, origViewport.height]);
+          newPage.drawImage(embeddedImg, {
+            x: 0,
+            y: 0,
+            width: origViewport.width,
+            height: origViewport.height
+          });
+
+          // Free canvas memory immediately for large documents
+          offCanvas.width = 0;
+          offCanvas.height = 0;
+        }
+
+        updateProgress(95, 'Sealing clean PDF container...');
+        const cleanPdfBytes = await cleanDoc.save();
+        const blob = new Blob([cleanPdfBytes], { type: 'application/pdf' });
+        triggerDownload(blob, `scrubbed_${baseName}.pdf`);
+        finishExportUI('Scrubbed, flattened PDF downloaded!');
+      } catch (err) {
+        console.error(err);
+        showToast('Export error: ' + err.message, 'error');
+        els.exportCleanBtn.disabled = false;
+        els.exportProgressWrapper.classList.add('hidden');
+      }
+    }
+
+    function burnBoxesOntoCanvas(canvas, ctx, boxes) {
+      for (const box of boxes) {
+        const px = box.x * canvas.width;
+        const py = box.y * canvas.height;
+        const pw = box.w * canvas.width;
+        const ph = box.h * canvas.height;
+
+        if (box.style === 'pixelate') {
+          applyPixelateEffect(canvas, ctx, px, py, pw, ph);
+        } else {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(px, py, pw, ph);
+        }
+      }
+    }
+
+    function updateProgress(percent, label) {
+      els.exportProgressBar.style.width = `${percent}%`;
+      els.exportPercentText.textContent = `${percent}%`;
+      els.exportStatusText.textContent = label;
+    }
+
+    function finishExportUI(msg) {
+      updateProgress(100, 'Done!');
+      showToast(msg, 'success');
+      setTimeout(() => {
+        els.exportCleanBtn.disabled = false;
+        els.exportProgressWrapper.classList.add('hidden');
+      }, 1200);
+    }
+
+    function triggerDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    // UI Event Listeners
+    els.browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      els.fileInput.click();
+    });
+
+    els.dropZone.addEventListener('click', () => els.fileInput.click());
+
+    els.fileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) {
+        handleUploadedFile(e.target.files[0]);
+      }
+    });
+
+    // Drag & drop visual states
+    els.dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      els.dropZone.classList.add('border-cyan-400', 'bg-obsidian-850');
+    });
+
+    els.dropZone.addEventListener('dragleave', () => {
+      els.dropZone.classList.remove('border-cyan-400', 'bg-obsidian-850');
+    });
+
+    els.dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      els.dropZone.classList.remove('border-cyan-400', 'bg-obsidian-850');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleUploadedFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    els.loadSampleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      generateSampleSensitivePdf();
+    });
+
+    els.resetAppBtn.addEventListener('click', () => {
+      state.pdfDoc = null;
+      state.imageElement = null;
+      state.redactions.clear();
+      els.fileInput.value = '';
+      els.workspaceSection.classList.add('hidden');
+      els.resetAppBtn.classList.add('hidden');
+      els.uploadSection.classList.remove('hidden');
+    });
+
+    els.prevPageBtn.addEventListener('click', async () => {
+      if (state.currentPage > 1) {
+        state.currentPage--;
+        await renderCurrentView();
+      }
+    });
+
+    els.nextPageBtn.addEventListener('click', async () => {
+      if (state.currentPage < state.totalPages) {
+        state.currentPage++;
+        await renderCurrentView();
+      }
+    });
+
+    // Redaction Style Toggle
+    els.modeBlackBtn.addEventListener('click', () => {
+      state.redactionStyle = 'black';
+      els.modeBlackBtn.className = 'px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.modePixelBtn.className = 'px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+    els.modePixelBtn.addEventListener('click', () => {
+      state.redactionStyle = 'pixelate';
+      els.modePixelBtn.className = 'px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.modeBlackBtn.className = 'px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+    els.clearPageBoxesBtn.addEventListener('click', () => {
+      state.redactions.set(state.currentPage, []);
+      updateBoxCounter();
+      redrawRedactionOverlay();
+      showToast(`Cleared all redaction masks on page ${state.currentPage}.`, 'info');
+    });
+
+    els.exportCleanBtn.addEventListener('click', exportScrubbedDocument);
+  </script>
+</body>
+</html>
