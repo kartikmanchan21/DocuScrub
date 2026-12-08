@@ -1,0 +1,2042 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DocuScrub — Zero-Knowledge PDF & Image Redaction Vault</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            obsidian: {
+              950: '#06080d',
+              900: '#0b0f17',
+              850: '#101622',
+              800: '#161f30',
+              700: '#212e45',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- PDF.js (Mozilla) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- pdf-lib -->
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <!-- JSZip -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- Tesseract.js v5 (Client-Side OCR Engine) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <style>
+    /* Custom scrollbar & subtle grid background */
+    body {
+      background-color: #06080d;
+      background-image: radial-gradient(rgba(34, 211, 238, 0.05) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0f17;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #212e45;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #22d3ee;
+    }
+
+    /* Prevent accidental touch scroll while drawing on canvas */
+    #redactionCanvas {
+      touch-action: none;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body class="text-slate-200 font-sans min-h-screen flex flex-col selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- Top Navigation / Security Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-obsidian-950/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <!-- Brand Logo -->
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center shadow-lg shadow-cyan-500/10">
+          <svg class="w-5 h-5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="font-bold text-lg tracking-tight text-white">Docu<span class="text-cyan-400">Scrub</span></h1>
+            <span class="hidden sm:inline-block text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">v2.4 Vault</span>
+          </div>
+          <p class="text-xs text-slate-400 hidden md:block">Render-Mask-Flatten Redaction &amp; Metadata Wiper</p>
+        </div>
+      </div>
+
+      <!-- Status Badges & Actions -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
+          <span class="relative flex h-2 w-2">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <span>0 Bytes Uploaded &bull; Local RAM Only</span>
+        </div>
+
+        <button id="addMoreImagesBtn" class="hidden px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-medium border border-cyan-500/40 transition">
+          + Add More Images
+        </button>
+
+        <button id="resetAppBtn" class="hidden px-3 py-1.5 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-slate-300 text-xs font-medium border border-slate-700 transition">
+          New Session
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Toast / Status Notification Banner (Replaces alert) -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col">
+
+    <!-- STEP 1: Initial Upload / Dropzone Screen -->
+    <section id="uploadSection" class="flex-1 flex flex-col items-center justify-center py-6">
+      <div class="max-w-2xl w-full text-center mb-7">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-mono mb-4">
+          <span>CLIENT-SIDE AIRGAP ENGINE &bull; PDF + MULTI-IMAGE BATCH</span>
+        </div>
+        <h2 class="text-2xl sm:text-4xl font-bold text-white tracking-tight mb-3">
+          Permanently Destroy Sensitive Data Before Sharing
+        </h2>
+        <p class="text-sm sm:text-base text-slate-400 leading-relaxed">
+          Standard black boxes leave underlying text selectable in PDFs, and photos leak GPS &amp; device serials. Drop a single PDF or a batch of images to rasterize, pixel-burn, and export clean files entirely inside your browser RAM.
+        </p>
+      </div>
+
+      <!-- Drag & Drop Card -->
+      <div id="dropZone" class="w-full max-w-2xl rounded-2xl border-2 border-dashed border-slate-700 hover:border-cyan-400/70 bg-obsidian-900/80 hover:bg-obsidian-850/90 transition-all p-7 sm:p-10 text-center cursor-pointer group shadow-2xl">
+        <input type="file" id="fileInput" accept=".pdf,image/png,image/jpeg,image/webp" multiple class="hidden" />
+        <input type="file" id="appendImagesInput" accept="image/png,image/jpeg,image/webp" multiple class="hidden" />
+
+        <div class="w-16 h-16 mx-auto mb-5 rounded-2xl bg-obsidian-800 border border-slate-700 group-hover:border-cyan-500/50 group-hover:scale-105 transition flex items-center justify-center">
+          <svg class="w-8 h-8 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+        </div>
+
+        <h3 class="text-lg font-semibold text-white mb-1">Drop a PDF or Multiple Images Here</h3>
+        <p class="text-xs sm:text-sm text-slate-400 mb-6">Supports <span class="text-slate-200 font-mono">.PDF</span> (single) or batch <span class="text-slate-200 font-mono">.JPG</span>, <span class="text-slate-200 font-mono">.PNG</span>, <span class="text-slate-200 font-mono">.WEBP</span> &mdash; Processed 100% offline</p>
+
+        <div class="flex flex-col sm:flex-row items-center justify-center gap-3 mb-4">
+          <button type="button" id="browseBtn" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-obsidian-950 font-semibold text-sm transition shadow-lg shadow-cyan-500/20">
+            Select PDF or Batch Images
+          </button>
+        </div>
+
+        <div class="pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+          <button type="button" id="loadSampleBtn" class="w-full sm:w-auto px-4 py-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-cyan-300 border border-cyan-500/30 font-medium text-xs transition flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+            </svg>
+            <span>Load Sample Sensitive PDF</span>
+          </button>
+
+          <button type="button" id="loadSampleBatchBtn" class="w-full sm:w-auto px-4 py-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-emerald-300 border border-emerald-500/30 font-medium text-xs transition flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
+            </svg>
+            <span>Load Sample Image Batch (3 Photos)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Security Guarantees Strip -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl w-full mt-7 text-left">
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-cyan-400 font-mono text-xs font-semibold mb-1">01 / AUTO-PII &amp; BATCH QUEUE</div>
+          <p class="text-xs text-slate-400">Scans PDF text matrices for PII or queues multi-photo batches with shared mask templates.</p>
+        </div>
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-emerald-400 font-mono text-xs font-semibold mb-1">02 / PIXEL BURN &amp; EXIF WIPE</div>
+          <p class="text-xs text-slate-400">Flattens layers into clean raster buffers, stripping GPS, camera serials, and XMP streams.</p>
+        </div>
+        <div class="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800/80">
+          <div class="text-amber-400 font-mono text-xs font-semibold mb-1">03 / ZIP OR MERGED PDF</div>
+          <p class="text-xs text-slate-400">Package scrubbed images into a sanitized .ZIP archive or merge them into one clean .PDF.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: 3-Column Active Redaction & Batch Studio -->
+    <section id="workspaceSection" class="hidden flex-1 flex flex-col gap-4">
+
+      <!-- Real-Time Airgap Status Strip -->
+      <div class="px-4 py-2.5 rounded-xl bg-obsidian-900 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex flex-wrap items-center gap-4 font-mono">
+          <span class="text-slate-300">
+            QUEUE: <strong id="statQueueCount" class="text-cyan-400">1 item</strong>
+          </span>
+          <span class="text-slate-300">
+            REDACTIONS: <strong id="statTotalMasks" class="text-emerald-400">0 masks</strong>
+          </span>
+          <span class="text-slate-300">
+            LEAKS QUEUED FOR WIPE: <strong id="statTotalLeaks" class="text-amber-400">0 tags</strong>
+          </span>
+        </div>
+        <div class="text-[11px] font-mono text-emerald-400/90 flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+          </svg>
+          <span>AIRGAP VERIFIED &bull; LOCAL RAM ONLY</span>
+        </div>
+      </div>
+
+      <!-- Main 12-Col Grid: Queue (3) + Interactive Canvas (5) + Inspector/Export (4) -->
+      <div class="flex-1 flex flex-col lg:grid lg:grid-cols-12 gap-5">
+
+        <!-- LEFT SIDEBAR: Document / Image Batch Queue (3 cols) -->
+        <aside class="lg:col-span-3 flex flex-col bg-obsidian-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl max-h-[80vh]">
+          <div class="p-3.5 bg-obsidian-850 border-b border-slate-800 flex items-center justify-between">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <span id="queueHeaderLabel">Batch Queue</span>
+            </h3>
+            <span id="queueCountPill" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">1</span>
+          </div>
+
+          <div id="queueListContainer" class="flex-1 overflow-y-auto p-3 flex flex-row lg:flex-col gap-2.5">
+            <!-- Thumbnail cards populated dynamically -->
+          </div>
+        </aside>
+
+        <!-- CENTER COLUMN: Interactive Redaction Viewport (5 cols) -->
+        <div class="lg:col-span-5 flex flex-col bg-obsidian-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+
+          <!-- Canvas Toolbar -->
+          <div class="p-3 bg-obsidian-850 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <!-- Page / Item Navigation -->
+            <div class="flex items-center gap-1.5">
+              <button id="prevPageBtn" class="p-1.5 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 disabled:opacity-40 disabled:pointer-events-none text-slate-200 border border-slate-700 transition" title="Previous Item">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                </svg>
+              </button>
+              <span id="pageIndicator" class="text-xs font-mono px-2 py-1 rounded-lg bg-obsidian-950 border border-slate-800 text-slate-300">
+                1 / 1
+              </span>
+              <button id="nextPageBtn" class="p-1.5 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 disabled:opacity-40 disabled:pointer-events-none text-slate-200 border border-slate-700 transition" title="Next Item">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                </svg>
+              </button>
+
+              <!-- Zoom Controls -->
+              <div class="hidden sm:flex items-center gap-1 ml-1 pl-2 border-l border-slate-800">
+                <button id="zoomOutBtn" class="px-2 py-1 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 text-xs font-mono text-slate-300 border border-slate-700" title="Zoom Out">-</button>
+                <span id="zoomLevelText" class="text-[11px] font-mono text-slate-400 w-10 text-center">100%</span>
+                <button id="zoomInBtn" class="px-2 py-1 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 text-xs font-mono text-slate-300 border border-slate-700" title="Zoom In">+</button>
+              </div>
+            </div>
+
+            <!-- Redaction Style & Box Controls -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <div class="inline-flex rounded-lg bg-obsidian-950 p-0.5 border border-slate-800">
+                <button id="modeBlackBtn" class="px-2 py-1 rounded-md text-[11px] font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">
+                  Black
+                </button>
+                <button id="modePixelBtn" class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">
+                  Pixelate
+                </button>
+              </div>
+
+              <button id="undoBoxBtn" class="px-2 py-1 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 text-slate-300 border border-slate-700 text-[11px] font-medium transition" title="Undo Last Mask">
+                Undo
+              </button>
+
+              <button id="clearPageBoxesBtn" class="px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-[11px] font-medium transition">
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <!-- Helper Instruction & Coordinates Bar -->
+          <div class="px-3.5 py-2 bg-obsidian-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+            <span class="truncate">Drag to draw mask &bull; Click box to delete</span>
+            <div class="flex items-center gap-3 shrink-0 font-mono">
+              <span id="cursorCoordBadge" class="text-slate-500">X:0.00 Y:0.00</span>
+              <span id="boxCountBadge" class="text-cyan-400 font-semibold">0 masks</span>
+            </div>
+          </div>
+
+          <!-- Scrollable Document Canvas Stage -->
+          <div id="canvasStage" class="flex-1 min-h-[380px] max-h-[64vh] overflow-auto p-4 flex items-start justify-center bg-obsidian-950/60 relative">
+            <div id="canvasWrapper" class="relative shadow-2xl border border-slate-700/80 rounded-sm overflow-hidden bg-white transition-transform origin-top">
+              <canvas id="docCanvas" class="block max-w-full h-auto"></canvas>
+              <canvas id="redactionCanvas" class="absolute inset-0 w-full h-full"></canvas>
+            </div>
+          </div>
+
+          <!-- Contextual Batch / PDF Quick Action Bar -->
+          <div id="batchCloneBar" class="hidden px-3.5 py-2.5 bg-obsidian-850 border-t border-slate-800 flex items-center justify-between gap-2">
+            <span class="text-[11px] text-slate-400">Same watermark/header across photos?</span>
+            <button id="applyBoxesToAllBtn" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 text-xs font-medium transition shrink-0">
+              Apply Masks to All Images
+            </button>
+          </div>
+        </div>
+
+        <!-- RIGHT SIDEBAR: Auto-PII Tools, Metadata Inspector & Dual Export (4 cols) -->
+        <div class="lg:col-span-4 flex flex-col gap-4">
+
+          <!-- Card 1: Auto-PII & Keyword Redaction Scanner (Visible for both PDFs & Images via OCR) -->
+          <div id="piiScannerCard" class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+            <div class="flex items-center justify-between mb-2.5">
+              <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                <svg class="w-4 h-4 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+                </svg>
+                <span>Auto-PII &amp; Phrase Radar</span>
+              </h3>
+              <span id="scannerEngineBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">PDF TEXT LAYER</span>
+            </div>
+
+            <!-- Batch OCR Scope Selector (Visible in Image Batch mode when >1 image) -->
+            <div id="ocrScopeWrapper" class="hidden mb-2.5 flex items-center justify-between gap-2 p-2 rounded-xl bg-obsidian-950 border border-slate-800 text-[11px]">
+              <span class="text-slate-400 font-mono">OCR Scope:</span>
+              <div class="inline-flex rounded-lg bg-obsidian-900 p-0.5 border border-slate-800">
+                <button type="button" id="ocrScopeCurrentBtn" class="px-2 py-0.5 rounded-md font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">
+                  Current Image
+                </button>
+                <button type="button" id="ocrScopeAllBtn" class="px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">
+                  All Batch Images
+                </button>
+              </div>
+            </div>
+
+            <!-- Live OCR Progress Indicator -->
+            <div id="ocrProgressWrapper" class="hidden mb-3 p-2.5 rounded-xl bg-obsidian-950 border border-cyan-500/30">
+              <div class="flex justify-between text-[11px] font-mono text-cyan-300 mb-1">
+                <span id="ocrStatusText">Initializing local OCR...</span>
+                <span id="ocrPercentText">0%</span>
+              </div>
+              <div class="w-full h-1.5 bg-obsidian-900 rounded-full overflow-hidden">
+                <div id="ocrProgressBar" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-150" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <button id="autoScanPiiBtn" class="w-full py-2 px-3.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-emerald-500/20 hover:from-cyan-500/30 hover:to-emerald-500/30 text-cyan-300 border border-cyan-500/40 font-semibold text-xs transition flex items-center justify-center gap-2 mb-3">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+              </svg>
+              <span>Scan &amp; Mask All PII Patterns</span>
+            </button>
+
+            <div class="flex gap-2">
+              <input type="text" id="customKeywordInput" placeholder="Redact word or phrase..." class="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-obsidian-950 border border-slate-700 focus:border-cyan-400 focus:outline-none text-xs text-white placeholder-slate-500" />
+              <button id="redactKeywordBtn" class="px-3 py-1.5 rounded-xl bg-obsidian-800 hover:bg-obsidian-700 text-slate-200 border border-slate-700 text-xs font-medium transition shrink-0">
+                Mask
+              </button>
+            </div>
+          </div>
+
+          <!-- Card 2: Hidden Metadata Leak Inspector -->
+          <div class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+            <div class="flex items-center justify-between mb-2.5">
+              <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                </svg>
+                <span>Metadata Leak Inspector</span>
+              </h3>
+              <span id="leakCountBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                INSPECTING
+              </span>
+            </div>
+
+            <div class="overflow-hidden rounded-xl border border-slate-800 bg-obsidian-950/80 mb-3 max-h-44 overflow-y-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <tbody id="metadataTableBody" class="divide-y divide-slate-800/70 font-mono text-[11px]">
+                  <!-- Populated dynamically -->
+                </tbody>
+              </table>
+            </div>
+
+            <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-obsidian-950 border border-slate-800 cursor-pointer">
+              <div>
+                <div class="text-xs font-medium text-slate-200">Wipe All Metadata &amp; Timestamps</div>
+                <div class="text-[10px] text-slate-400">Strips EXIF/GPS/Author &amp; resets date to 1970-01-01</div>
+              </div>
+              <input type="checkbox" id="wipeMetadataToggle" checked class="w-4 h-4 accent-emerald-500 rounded cursor-pointer" />
+            </label>
+          </div>
+
+          <!-- Card 3: Export Settings & Output Formats -->
+          <div class="bg-obsidian-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+            <div class="grid grid-cols-2 gap-2.5 mb-3">
+              <div>
+                <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Quality / DPI</label>
+                <select id="dpiSelect" class="w-full bg-obsidian-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-cyan-300 focus:outline-none">
+                  <option value="1.5">Standard (1.5x / 85%)</option>
+                  <option value="2.0" selected>High (2.0x / 92%)</option>
+                  <option value="3.0">Ultra (3.0x / 95%)</option>
+                </select>
+              </div>
+              <div id="imageFormatWrapper">
+                <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Image Format</label>
+                <select id="imageFormatSelect" class="w-full bg-obsidian-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300 focus:outline-none">
+                  <option value="jpeg" selected>JPEG (Compact)</option>
+                  <option value="png">PNG (Lossless)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Live Progress Bar (hidden until export starts) -->
+            <div id="exportProgressWrapper" class="hidden my-3">
+              <div class="flex justify-between text-[11px] font-mono text-cyan-300 mb-1">
+                <span id="exportStatusText">Processing...</span>
+                <span id="exportPercentText">0%</span>
+              </div>
+              <div class="w-full h-2 bg-obsidian-950 rounded-full overflow-hidden border border-slate-800">
+                <div id="exportProgressBar" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Single PDF Export Button -->
+            <div id="pdfExportControls">
+              <button id="exportCleanPdfBtn" class="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-obsidian-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                </svg>
+                <span>Export Clean Metadata-Free PDF</span>
+              </button>
+            </div>
+
+            <!-- Multi-Image Batch Export Buttons (ZIP + Merged PDF) -->
+            <div id="batchExportControls" class="hidden flex flex-col gap-2.5">
+              <button id="exportBatchZipBtn" class="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-obsidian-950 font-bold text-xs sm:text-sm transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5m8.25 3v6.75m0 0l-3-3m3 3l3-3M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+                </svg>
+                <span>Export Batch as Clean ZIP</span>
+              </button>
+
+              <button id="exportBatchPdfBtn" class="w-full py-2.5 px-4 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 font-semibold text-xs sm:text-sm transition flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+                </svg>
+                <span>Merge Batch into Clean PDF</span>
+              </button>
+            </div>
+
+            <p class="text-[10px] text-center text-slate-500 mt-2.5 font-mono truncate">
+              Target: <span id="outputFilenamePreview" class="text-slate-400">scrubbed_document.pdf</span>
+            </p>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Configure PDF.js Web Worker from CDN
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    /**
+     * Unified Session State
+     * Supports both single multi-page PDF mode and multi-image Batch Queue mode.
+     * Every item in `state.items` tracks its own normalized [0..1] redaction boxes & metadata rows.
+     */
+    const state = {
+      mode: null,              // 'pdf' | 'batch'
+      pdfDoc: null,            // PDF.js document proxy (when mode === 'pdf')
+      originalPdfName: '',
+      items: [],               // Array<{ id, name, pageNum?, imgEl?, thumbUrl, metaRows, leakCount, boxes: [], ocrWords?: Array }>
+      activeIndex: 0,
+      zoomLevel: 1.0,
+      redactionStyle: 'black', // 'black' | 'pixelate'
+      ocrScope: 'current',     // 'current' | 'all'
+      isOcrBusy: false,
+      isDrawing: false,
+      dragStart: { x: 0, y: 0 },
+      dragCurrent: { x: 0, y: 0 }
+    };
+
+    // DOM References
+    const els = {
+      uploadSection: document.getElementById('uploadSection'),
+      workspaceSection: document.getElementById('workspaceSection'),
+      dropZone: document.getElementById('dropZone'),
+      fileInput: document.getElementById('fileInput'),
+      appendImagesInput: document.getElementById('appendImagesInput'),
+      browseBtn: document.getElementById('browseBtn'),
+      loadSampleBtn: document.getElementById('loadSampleBtn'),
+      loadSampleBatchBtn: document.getElementById('loadSampleBatchBtn'),
+      addMoreImagesBtn: document.getElementById('addMoreImagesBtn'),
+      resetAppBtn: document.getElementById('resetAppBtn'),
+
+      statQueueCount: document.getElementById('statQueueCount'),
+      statTotalMasks: document.getElementById('statTotalMasks'),
+      statTotalLeaks: document.getElementById('statTotalLeaks'),
+
+      queueHeaderLabel: document.getElementById('queueHeaderLabel'),
+      queueCountPill: document.getElementById('queueCountPill'),
+      queueListContainer: document.getElementById('queueListContainer'),
+
+      canvasWrapper: document.getElementById('canvasWrapper'),
+      docCanvas: document.getElementById('docCanvas'),
+      redactionCanvas: document.getElementById('redactionCanvas'),
+      prevPageBtn: document.getElementById('prevPageBtn'),
+      nextPageBtn: document.getElementById('nextPageBtn'),
+      pageIndicator: document.getElementById('pageIndicator'),
+      zoomOutBtn: document.getElementById('zoomOutBtn'),
+      zoomInBtn: document.getElementById('zoomInBtn'),
+      zoomLevelText: document.getElementById('zoomLevelText'),
+      modeBlackBtn: document.getElementById('modeBlackBtn'),
+      modePixelBtn: document.getElementById('modePixelBtn'),
+      undoBoxBtn: document.getElementById('undoBoxBtn'),
+      clearPageBoxesBtn: document.getElementById('clearPageBoxesBtn'),
+      cursorCoordBadge: document.getElementById('cursorCoordBadge'),
+      boxCountBadge: document.getElementById('boxCountBadge'),
+      batchCloneBar: document.getElementById('batchCloneBar'),
+      applyBoxesToAllBtn: document.getElementById('applyBoxesToAllBtn'),
+
+      piiScannerCard: document.getElementById('piiScannerCard'),
+      scannerEngineBadge: document.getElementById('scannerEngineBadge'),
+      ocrScopeWrapper: document.getElementById('ocrScopeWrapper'),
+      ocrScopeCurrentBtn: document.getElementById('ocrScopeCurrentBtn'),
+      ocrScopeAllBtn: document.getElementById('ocrScopeAllBtn'),
+      ocrProgressWrapper: document.getElementById('ocrProgressWrapper'),
+      ocrStatusText: document.getElementById('ocrStatusText'),
+      ocrPercentText: document.getElementById('ocrPercentText'),
+      ocrProgressBar: document.getElementById('ocrProgressBar'),
+      autoScanPiiBtn: document.getElementById('autoScanPiiBtn'),
+      customKeywordInput: document.getElementById('customKeywordInput'),
+      redactKeywordBtn: document.getElementById('redactKeywordBtn'),
+
+      metadataTableBody: document.getElementById('metadataTableBody'),
+      leakCountBadge: document.getElementById('leakCountBadge'),
+      wipeMetadataToggle: document.getElementById('wipeMetadataToggle'),
+
+      dpiSelect: document.getElementById('dpiSelect'),
+      imageFormatWrapper: document.getElementById('imageFormatWrapper'),
+      imageFormatSelect: document.getElementById('imageFormatSelect'),
+      pdfExportControls: document.getElementById('pdfExportControls'),
+      batchExportControls: document.getElementById('batchExportControls'),
+      exportCleanPdfBtn: document.getElementById('exportCleanPdfBtn'),
+      exportBatchZipBtn: document.getElementById('exportBatchZipBtn'),
+      exportBatchPdfBtn: document.getElementById('exportBatchPdfBtn'),
+      exportProgressWrapper: document.getElementById('exportProgressWrapper'),
+      exportStatusText: document.getElementById('exportStatusText'),
+      exportPercentText: document.getElementById('exportPercentText'),
+      exportProgressBar: document.getElementById('exportProgressBar'),
+      outputFilenamePreview: document.getElementById('outputFilenamePreview'),
+      toastContainer: document.getElementById('toastContainer')
+    };
+
+    /**
+     * Non-blocking Toast Notification Helper
+     */
+    function showToast(message, type = 'info') {
+      const colors = {
+        info: 'border-cyan-500/40 bg-obsidian-900 text-cyan-200',
+        success: 'border-emerald-500/40 bg-obsidian-900 text-emerald-300',
+        warn: 'border-amber-500/40 bg-obsidian-900 text-amber-300',
+        error: 'border-rose-500/40 bg-obsidian-900 text-rose-300'
+      };
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-2xl text-xs font-medium flex items-center justify-between gap-3 transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
+      els.toastContainer.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(8px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 3600);
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 B';
+      const k = 1024;
+      const sizes = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    /**
+     * Sample Generator 1: Synthetic Sensitive Multi-Page PDF
+     */
+    async function generateSampleSensitivePdf() {
+      try {
+        const { PDFDocument, StandardFonts, rgb } = PDFLib;
+        const doc = await PDFDocument.create();
+
+        doc.setTitle('Confidential_Employee_Onboarding_2026');
+        doc.setAuthor('Sarah Jenkins (HR Director - Workstation #44)');
+        doc.setSubject('Tax & Direct Deposit Authorization');
+        doc.setCreator('Adobe Acrobat Pro DC 24.0.1 (macOS 14.5)');
+        doc.setProducer('Mac OS X 14.5 Quartz PDFContext');
+        doc.setCreationDate(new Date('2026-11-14T09:42:11Z'));
+        doc.setModificationDate(new Date('2026-12-01T16:18:05Z'));
+
+        const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+        const fontReg = await doc.embedFont(StandardFonts.Helvetica);
+
+        const page1 = doc.addPage([612, 792]);
+        page1.drawRectangle({ x: 40, y: 710, width: 532, height: 42, color: rgb(0.08, 0.12, 0.2) });
+        page1.drawText('INTERNAL HR & PAYROLL VERIFICATION RECORD', {
+          x: 55, y: 726, size: 13, font: fontBold, color: rgb(1, 1, 1)
+        });
+
+        const linesP1 = [
+          { label: 'Document Classification:', val: 'STRICTLY CONFIDENTIAL - DO NOT DISTRIBUTE', bold: true },
+          { label: 'Employee Full Name:', val: 'Marcus Vance' },
+          { label: 'Personal Email:', val: 'marcus.vance89@protonmail.com' },
+          { label: 'Mobile Phone:', val: '+1 (415) 890-3419' },
+          { label: 'National ID / Aadhaar:', val: '4829 7710 9342' },
+          { label: 'Social Security No:', val: '555-48-9921' },
+          { label: 'Corporate Card on File:', val: '4532-8910-4421-9088' },
+          { label: 'Home Street Address:', val: '742 Evergreen Terrace, Apt 4B, San Francisco, CA 94107' },
+        ];
+
+        let yCursor = 665;
+        for (const item of linesP1) {
+          page1.drawText(item.label, { x: 55, y: yCursor, size: 11, font: fontBold, color: rgb(0.2, 0.25, 0.35) });
+          page1.drawText(item.val, { x: 220, y: yCursor, size: 11, font: item.bold ? fontBold : fontReg, color: rgb(0.05, 0.05, 0.05) });
+          yCursor -= 32;
+        }
+
+        const page2 = doc.addPage([612, 792]);
+        page2.drawText('PAGE 2 — EMERGENCY CONTACT & WIRE ROUTING', {
+          x: 55, y: 720, size: 13, font: fontBold, color: rgb(0.1, 0.15, 0.25)
+        });
+        page2.drawText('Emergency Contact Email: elena.vance.family@gmail.com', {
+          x: 55, y: 675, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+        page2.drawText('Backup Phone Number: 650-442-8812', {
+          x: 55, y: 645, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+        page2.drawText('Audit Token ID: 9912-4401-8823', {
+          x: 55, y: 615, size: 11, font: fontReg, color: rgb(0.1, 0.1, 0.1)
+        });
+
+        const pdfBytes = await doc.save();
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        const sampleFile = new File([blob], 'Confidential_HR_Record_2026.pdf', { type: 'application/pdf' });
+        await handleIncomingFiles([sampleFile]);
+        showToast('Sample sensitive PDF loaded with embedded PII & metadata leaks.', 'info');
+      } catch (err) {
+        console.error(err);
+        showToast('Failed to generate sample PDF: ' + err.message, 'error');
+      }
+    }
+
+    /**
+     * Sample Generator 2: 3 Synthetic Photos with Visual PII & Simulated EXIF/GPS Metadata Leaks
+     */
+    async function generateSampleImageBatch() {
+      const specs = [
+        {
+          filename: 'IMG_4012_Employee_Badge.jpg',
+          header: 'VISITOR & CONTRACTOR SECURITY PASS',
+          accent: '#0284c7',
+          fields: [
+            ['Full Name:', 'Elena Rostova'],
+            ['Badge ID:', 'SEC-8841-902'],
+            ['Clearance:', 'Level 4 Server Vault'],
+            ['Direct Cell:', '+1 (206) 555-0194']
+          ],
+          mockMeta: [
+            { key: 'Camera Make/Model', val: 'Apple iPhone 15 Pro Max', leak: true },
+            { key: 'GPS Coordinates', val: '37.7749° N, 122.4194° W (HQ Gate)', leak: true },
+            { key: 'Lens Serial #', val: 'F24G9910KL29', leak: true },
+            { key: 'Capture Timestamp', val: '2026:12:04 14:22:09 UTC', leak: true }
+          ]
+        },
+        {
+          filename: 'IMG_4013_Wire_Receipt.jpg',
+          header: 'CONFIDENTIAL WIRE TRANSFER RECEIPT',
+          accent: '#059669',
+          fields: [
+            ['Account Holder:', 'Marcus Vance'],
+            ['IBAN / Acct #:', 'US89 3704 0044 0532 0130 00'],
+            ['SWIFT / BIC:', 'BOFAUS3NXXX'],
+            ['Transfer Amount:', '$14,850.00 USD']
+          ],
+          mockMeta: [
+            { key: 'Camera Make/Model', val: 'Samsung Galaxy S24 Ultra', leak: true },
+            { key: 'GPS Coordinates', val: '28.6139° N, 77.2090° E', leak: true },
+            { key: 'Software Tag', val: 'OneUI Camera 6.1.1', leak: true },
+            { key: 'Capture Timestamp', val: '2026:12:05 09:11:44 UTC', leak: true }
+          ]
+        },
+        {
+          filename: 'IMG_4014_Home_Router_Label.jpg',
+          header: 'NETWORK GATEWAY & WIFI CREDENTIALS',
+          accent: '#d97706',
+          fields: [
+            ['Router Model:', 'AX6000-Pro Fiber Gateway'],
+            ['Admin Password:', 'Tr0ub4dor&3#Vault'],
+            ['Wi-Fi WPA3 Key:', '9941-8820-7731-5509'],
+            ['MAC / Serial:', 'A4:83:E7:29:10:FC']
+          ],
+          mockMeta: [
+            { key: 'Camera Make/Model', val: 'Google Pixel 9 Pro', leak: true },
+            { key: 'GPS Coordinates', val: '37.7812° N, 122.4058° W (Home)', leak: true },
+            { key: 'Device Hostname', val: 'pixel9-kartik-personal', leak: true },
+            { key: 'Capture Timestamp', val: '2026:12:06 21:05:31 UTC', leak: true }
+          ]
+        }
+      ];
+
+      const syntheticItems = [];
+
+      for (let i = 0; i < specs.length; i++) {
+        const s = specs[i];
+        const canvas = document.createElement('canvas');
+        canvas.width = 900;
+        canvas.height = 600;
+        const ctx = canvas.getContext('2d');
+
+        // Clean card background
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(0, 0, 900, 600);
+
+        // Top watermark bar (shows how "Apply Masks to All Images" shines)
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(0, 0, 900, 44);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText(`INTERNAL AUDIT CAPTURE #0${i + 1}  |  CONFIDENTIAL WATERMARK`, 28, 27);
+
+        // Main Card Container
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 2;
+        ctx.fillRect(45, 75, 810, 475);
+        ctx.strokeRect(45, 75, 810, 475);
+
+        // Colored Banner
+        ctx.fillStyle = s.accent;
+        ctx.fillRect(45, 75, 810, 64);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.fillText(s.header, 75, 115);
+
+        // Data rows
+        let y = 195;
+        for (const [label, value] of s.fields) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = 'bold 18px sans-serif';
+          ctx.fillText(label, 75, y);
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 20px monospace';
+          ctx.fillText(value, 290, y);
+
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.beginPath();
+          ctx.moveTo(75, y + 20);
+          ctx.lineTo(820, y + 20);
+          ctx.stroke();
+
+          y += 75;
+        }
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        const img = await loadImageFromUrl(dataUrl);
+        const thumbUrl = createThumbnailDataUrl(img);
+
+        const metaRows = [
+          { key: 'File Name', val: s.filename, leak: false },
+          { key: 'Dimensions', val: '900 × 600 px', leak: false },
+          ...s.mockMeta
+        ];
+
+        syntheticItems.push({
+          id: crypto.randomUUID(),
+          name: s.filename,
+          imgEl: img,
+          thumbUrl,
+          metaRows,
+          leakCount: s.mockMeta.length,
+          boxes: []
+        });
+      }
+
+      state.mode = 'batch';
+      state.pdfDoc = null;
+      state.items = syntheticItems;
+      state.activeIndex = 0;
+      state.zoomLevel = 1.0;
+
+      configureWorkspaceForMode('batch');
+      renderQueueSidebar();
+      await renderCurrentView();
+      showToast('Loaded 3 sample photos with GPS/EXIF metadata leaks!', 'success');
+    }
+
+    function loadImageFromUrl(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    function createThumbnailDataUrl(sourceCanvasOrImg) {
+      const tCanvas = document.createElement('canvas');
+      const maxDim = 140;
+      const w = sourceCanvasOrImg.naturalWidth || sourceCanvasOrImg.width;
+      const h = sourceCanvasOrImg.naturalHeight || sourceCanvasOrImg.height;
+      const scale = Math.min(maxDim / w, maxDim / h, 1);
+      tCanvas.width = Math.max(1, Math.round(w * scale));
+      tCanvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = tCanvas.getContext('2d');
+      ctx.drawImage(sourceCanvasOrImg, 0, 0, tCanvas.width, tCanvas.height);
+      return tCanvas.toDataURL('image/jpeg', 0.7);
+    }
+
+    /**
+     * Handles incoming FileList (either 1 PDF or 1+ Images, plus appending images in batch mode)
+     */
+    async function handleIncomingFiles(fileList, appendToExistingBatch = false) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+
+      const pdfFiles = files.filter(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+      const imageFiles = files.filter(f => f.type.startsWith('image/'));
+
+      if (pdfFiles.length > 0 && !appendToExistingBatch) {
+        if (pdfFiles.length > 1 || imageFiles.length > 0) {
+          showToast('Loading the first PDF file (drop images together for multi-image batch mode).', 'warn');
+        }
+        await loadSinglePdfFile(pdfFiles[0]);
+        return;
+      }
+
+      if (imageFiles.length > 0) {
+        await loadImageBatchFiles(imageFiles, appendToExistingBatch);
+        return;
+      }
+
+      showToast('Unsupported file format. Upload a PDF or JPG/PNG/WEBP images.', 'error');
+    }
+
+    /**
+     * Loads a single multi-page PDF into the workspace
+     */
+    async function loadSinglePdfFile(file) {
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        const meta = await pdfDoc.getMetadata().catch(() => ({ info: {} }));
+        const info = meta.info || {};
+
+        const metaRows = [
+          { key: 'File Name', val: file.name, leak: false },
+          { key: 'File Size', val: `${formatBytes(file.size)} (${pdfDoc.numPages} pages)`, leak: false },
+          { key: 'Title', val: info.Title || '—', leak: Boolean(info.Title) },
+          { key: 'Author', val: info.Author || '—', leak: Boolean(info.Author) },
+          { key: 'Creator App', val: info.Creator || '—', leak: Boolean(info.Creator) },
+          { key: 'PDF Producer', val: info.Producer || '—', leak: Boolean(info.Producer) },
+          { key: 'Created Date', val: formatPdfDate(info.CreationDate), leak: Boolean(info.CreationDate) },
+          { key: 'Modified Date', val: formatPdfDate(info.ModDate), leak: Boolean(info.ModDate) },
+        ];
+        const leakCount = metaRows.filter(r => r.leak).length;
+
+        const items = [];
+        for (let p = 1; p <= pdfDoc.numPages; p++) {
+          const page = await pdfDoc.getPage(p);
+          const thumbViewport = page.getViewport({ scale: 0.25 });
+          const tCanvas = document.createElement('canvas');
+          tCanvas.width = thumbViewport.width;
+          tCanvas.height = thumbViewport.height;
+          await page.render({ canvasContext: tCanvas.getContext('2d'), viewport: thumbViewport }).promise;
+
+          items.push({
+            id: `pdf-page-${p}`,
+            name: `Page ${p}`,
+            pageNum: p,
+            thumbUrl: tCanvas.toDataURL('image/jpeg', 0.7),
+            metaRows,
+            leakCount,
+            boxes: []
+          });
+        }
+
+        state.mode = 'pdf';
+        state.pdfDoc = pdfDoc;
+        state.originalPdfName = file.name;
+        state.items = items;
+        state.activeIndex = 0;
+        state.zoomLevel = 1.0;
+
+        configureWorkspaceForMode('pdf');
+        renderQueueSidebar();
+        await renderCurrentView();
+      } catch (err) {
+        console.error(err);
+        showToast('Failed to parse PDF: ' + err.message, 'error');
+      }
+    }
+
+    /**
+     * Loads 1 or more images into the Batch Queue
+     */
+    async function loadImageBatchFiles(imageFiles, append = false) {
+      const newItems = [];
+
+      for (const file of imageFiles) {
+        const url = URL.createObjectURL(file);
+        const img = await loadImageFromUrl(url);
+        URL.revokeObjectURL(url);
+
+        const metaRows = await extractImageMetadataRows(file, img);
+        const leakCount = metaRows.filter(r => r.leak).length;
+        const thumbUrl = createThumbnailDataUrl(img);
+
+        newItems.push({
+          id: crypto.randomUUID(),
+          name: file.name,
+          imgEl: img,
+          thumbUrl,
+          metaRows,
+          leakCount,
+          boxes: []
+        });
+      }
+
+      if (append && state.mode === 'batch') {
+        state.items.push(...newItems);
+        state.activeIndex = state.items.length - newItems.length;
+        showToast(`Added ${newItems.length} image(s) to batch queue.`, 'success');
+      } else {
+        state.mode = 'batch';
+        state.pdfDoc = null;
+        state.items = newItems;
+        state.activeIndex = 0;
+        state.zoomLevel = 1.0;
+        configureWorkspaceForMode('batch');
+        showToast(`Loaded ${newItems.length} image(s) into batch scrubber.`, 'success');
+      }
+
+      renderQueueSidebar();
+      await renderCurrentView();
+    }
+
+    /**
+     * Extracts EXIF / XMP / ICC binary signatures and dimensions from an image File
+     */
+    async function extractImageMetadataRows(file, img) {
+      const buffer = await file.slice(0, 65536).arrayBuffer();
+      const headerText = new TextDecoder('latin1').decode(new Uint8Array(buffer));
+
+      const hasExif = headerText.includes('Exif');
+      const hasGps = headerText.includes('GPS') || headerText.includes('WGS-84');
+      const hasXmp = headerText.includes('http://ns.adobe.com/xap/') || headerText.includes('XML:com.adobe.xmp');
+      const hasIcc = headerText.includes('ICC_PROFILE');
+
+      // Attempt to detect common camera brand strings in EXIF header
+      const cameraMatch = headerText.match(/(Apple|iPhone|Samsung|Google|Pixel|Canon|Nikon|Sony|FUJIFILM|OnePlus|Xiaomi)[^\x00-\x1F]{1,28}/);
+
+      const rows = [
+        { key: 'File Name', val: file.name, leak: false },
+        { key: 'Dimensions', val: `${img.naturalWidth} × ${img.naturalHeight} px`, leak: false },
+        { key: 'File Size', val: formatBytes(file.size), leak: false },
+        { key: 'EXIF Header', val: hasExif ? 'DETECTED (Camera Metadata)' : 'None detected', leak: hasExif },
+        { key: 'Device / Camera', val: cameraMatch ? cameraMatch[0].trim() : (hasExif ? 'Embedded Tag Present' : '—'), leak: Boolean(cameraMatch || hasExif) },
+        { key: 'GPS / Location', val: hasGps ? 'GPS BLOCK DETECTED' : 'Not present', leak: hasGps },
+        { key: 'XMP / ICC Profile', val: (hasXmp || hasIcc) ? 'Software/Color Profile Tags' : 'None detected', leak: (hasXmp || hasIcc) },
+        { key: 'File Timestamp', val: new Date(file.lastModified).toUTCString(), leak: true }
+      ];
+
+      return rows;
+    }
+
+    function formatPdfDate(raw) {
+      if (!raw) return '—';
+      const match = String(raw).match(/D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/);
+      if (match) {
+        return `${match[1]}-${match[2]}-${match[3]} ${match[4] || '00'}:${match[5] || '00'} UTC`;
+      }
+      return String(raw);
+    }
+
+    /**
+     * Configures visible panels, buttons, and export controls for 'pdf' vs 'batch' mode
+     */
+    function configureWorkspaceForMode(mode) {
+      els.uploadSection.classList.add('hidden');
+      els.workspaceSection.classList.remove('hidden');
+      els.resetAppBtn.classList.remove('hidden');
+      els.piiScannerCard.classList.remove('hidden');
+
+      if (mode === 'pdf') {
+        els.queueHeaderLabel.textContent = 'PDF Pages';
+        els.addMoreImagesBtn.classList.add('hidden');
+        els.scannerEngineBadge.textContent = 'PDF TEXT LAYER';
+        els.ocrScopeWrapper.classList.add('hidden');
+        els.batchCloneBar.classList.add('hidden');
+        els.pdfExportControls.classList.remove('hidden');
+        els.batchExportControls.classList.add('hidden');
+        els.imageFormatWrapper.classList.add('opacity-40', 'pointer-events-none');
+
+        const baseName = state.originalPdfName.replace(/\.[^/.]+$/, '') || 'document';
+        els.outputFilenamePreview.textContent = `scrubbed_${baseName}.pdf`;
+      } else {
+        els.queueHeaderLabel.textContent = 'Image Batch';
+        els.addMoreImagesBtn.classList.remove('hidden');
+        els.scannerEngineBadge.textContent = 'TESSERACT OCR';
+        els.ocrScopeWrapper.classList.remove('hidden');
+        els.batchCloneBar.classList.remove('hidden');
+        els.pdfExportControls.classList.add('hidden');
+        els.batchExportControls.classList.remove('hidden');
+        els.imageFormatWrapper.classList.remove('opacity-40', 'pointer-events-none');
+        updateBatchTargetPreview();
+      }
+    }
+
+    function updateBatchTargetPreview() {
+      if (state.mode !== 'batch') return;
+      const ext = els.imageFormatSelect.value === 'png' ? 'png' : 'jpg';
+      els.outputFilenamePreview.textContent = `DocuScrub_Batch_${state.items.length}files.zip (.${ext}) or Merged.pdf`;
+    }
+
+    /**
+     * Renders the Left Sidebar Queue Cards & Updates Global Airgap Stats
+     */
+    function renderQueueSidebar() {
+      els.queueCountPill.textContent = state.items.length;
+
+      let totalMasks = 0;
+      let totalLeaks = 0;
+
+      els.queueListContainer.innerHTML = state.items.map((item, idx) => {
+        totalMasks += item.boxes.length;
+        totalLeaks += item.leakCount;
+
+        const isActive = idx === state.activeIndex;
+        const borderClass = isActive
+          ? 'border-cyan-400 bg-obsidian-800/90 shadow-lg shadow-cyan-500/10'
+          : 'border-slate-800 bg-obsidian-950/70 hover:border-slate-700';
+
+        const removeBtnHtml = (state.mode === 'batch' && state.items.length > 1)
+          ? `<button type="button" data-remove-idx="${idx}" class="remove-queue-item-btn p-1 rounded-md text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition" title="Remove from batch">
+               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+               </svg>
+             </button>`
+          : '';
+
+        return `
+          <div data-select-idx="${idx}" class="queue-item-card shrink-0 w-44 lg:w-full p-2.5 rounded-xl border ${borderClass} cursor-pointer transition flex items-center gap-2.5 group">
+            <img src="${item.thumbUrl}" alt="${escapeHtml(item.name)}" class="w-11 h-14 object-cover rounded-lg border border-slate-700 bg-white shrink-0" />
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-medium text-slate-200 truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+                ${removeBtnHtml}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 mt-1.5 font-mono text-[10px]">
+                <span class="px-1.5 py-0.5 rounded ${item.boxes.length > 0 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}">
+                  ${item.boxes.length} mask${item.boxes.length === 1 ? '' : 's'}
+                </span>
+                ${item.leakCount > 0 ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">${item.leakCount} leaks</span>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Attach click listeners for switching items & removing batch images
+      els.queueListContainer.querySelectorAll('.queue-item-card').forEach(card => {
+        card.addEventListener('click', async () => {
+          const idx = parseInt(card.getAttribute('data-select-idx'), 10);
+          if (!isNaN(idx) && idx !== state.activeIndex) {
+            state.activeIndex = idx;
+            renderQueueSidebar();
+            await renderCurrentView();
+          }
+        });
+      });
+
+      els.queueListContainer.querySelectorAll('.remove-queue-item-btn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const idx = parseInt(btn.getAttribute('data-remove-idx'), 10);
+          if (!isNaN(idx) && state.items.length > 1) {
+            state.items.splice(idx, 1);
+            if (state.activeIndex >= state.items.length) {
+              state.activeIndex = state.items.length - 1;
+            }
+            updateBatchTargetPreview();
+            renderQueueSidebar();
+            await renderCurrentView();
+            showToast('Removed image from batch queue.', 'info');
+          }
+        });
+      });
+
+      // Update Top Status Strip
+      els.statQueueCount.textContent = `${state.items.length} ${state.mode === 'pdf' ? 'page' : 'image'}${state.items.length === 1 ? '' : 's'}`;
+      els.statTotalMasks.textContent = `${totalMasks} mask${totalMasks === 1 ? '' : 's'}`;
+      els.statTotalLeaks.textContent = `${totalLeaks} tag${totalLeaks === 1 ? '' : 's'}`;
+    }
+
+    /**
+     * Renders the active PDF page or Batch Image onto the center canvas & populates Metadata Inspector
+     */
+    async function renderCurrentView() {
+      const currentItem = state.items[state.activeIndex];
+      if (!currentItem) return;
+
+      // Update navigation & metadata inspector
+      els.pageIndicator.textContent = `${state.activeIndex + 1} / ${state.items.length}`;
+      els.prevPageBtn.disabled = state.activeIndex <= 0;
+      els.nextPageBtn.disabled = state.activeIndex >= state.items.length - 1;
+      els.boxCountBadge.textContent = `${currentItem.boxes.length} mask${currentItem.boxes.length === 1 ? '' : 's'}`;
+
+      renderMetadataInspector(currentItem);
+
+      const docCtx = els.docCanvas.getContext('2d');
+
+      if (state.mode === 'pdf' && state.pdfDoc) {
+        const page = await state.pdfDoc.getPage(currentItem.pageNum);
+        const viewport = page.getViewport({ scale: 1.5 });
+        els.docCanvas.width = viewport.width;
+        els.docCanvas.height = viewport.height;
+        await page.render({ canvasContext: docCtx, viewport }).promise;
+      } else if (state.mode === 'batch' && currentItem.imgEl) {
+        els.docCanvas.width = currentItem.imgEl.naturalWidth;
+        els.docCanvas.height = currentItem.imgEl.naturalHeight;
+        docCtx.drawImage(currentItem.imgEl, 0, 0);
+      }
+
+      els.redactionCanvas.width = els.docCanvas.width;
+      els.redactionCanvas.height = els.docCanvas.height;
+      applyZoomTransform();
+      redrawRedactionOverlay();
+    }
+
+    function renderMetadataInspector(item) {
+      els.metadataTableBody.innerHTML = item.metaRows.map(row => {
+        const valColor = row.leak ? 'text-amber-300 font-semibold' : 'text-slate-300';
+        const badge = row.leak
+          ? `<span class="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5"></span>`
+          : '';
+        return `
+          <tr class="hover:bg-slate-900/60">
+            <td class="py-1.5 px-3 text-slate-400 whitespace-nowrap align-top">${escapeHtml(row.key)}</td>
+            <td class="py-1.5 px-3 ${valColor} break-all">${badge}${escapeHtml(row.val)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      if (item.leakCount > 0) {
+        els.leakCountBadge.textContent = `${item.leakCount} LEAKS DETECTED`;
+        els.leakCountBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40';
+      } else {
+        els.leakCountBadge.textContent = 'CLEAN HEADER';
+        els.leakCountBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
+      }
+    }
+
+    function applyZoomTransform() {
+      els.zoomLevelText.textContent = `${Math.round(state.zoomLevel * 100)}%`;
+      els.canvasWrapper.style.width = `${Math.round(state.zoomLevel * 100)}%`;
+    }
+
+    /**
+     * Draws redaction boxes onto the interactive overlay canvas
+     */
+    function redrawRedactionOverlay() {
+      const canvas = els.redactionCanvas;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const currentItem = state.items[state.activeIndex];
+      const pageBoxes = currentItem ? currentItem.boxes : [];
+
+      for (const box of pageBoxes) {
+        const px = box.x * canvas.width;
+        const py = box.y * canvas.height;
+        const pw = box.w * canvas.width;
+        const ph = box.h * canvas.height;
+
+        if (box.style === 'pixelate') {
+          applyPixelateEffect(els.docCanvas, ctx, px, py, pw, ph);
+        } else {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(px, py, pw, ph);
+        }
+
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
+        ctx.lineWidth = Math.max(1.5, canvas.width * 0.002);
+        ctx.strokeRect(px, py, pw, ph);
+      }
+
+      if (state.isDrawing) {
+        const rect = normalizeRect(state.dragStart, state.dragCurrent);
+        const px = rect.x * canvas.width;
+        const py = rect.y * canvas.height;
+        const pw = rect.w * canvas.width;
+        const ph = rect.h * canvas.height;
+
+        ctx.fillStyle = state.redactionStyle === 'pixelate'
+          ? 'rgba(34, 211, 238, 0.25)'
+          : 'rgba(0, 0, 0, 0.85)';
+        ctx.fillRect(px, py, pw, ph);
+
+        ctx.strokeStyle = '#22d3ee';
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px, py, pw, ph);
+        ctx.setLineDash([]);
+      }
+    }
+
+    function applyPixelateEffect(sourceCanvas, targetCtx, x, y, w, h) {
+      if (w < 2 || h < 2) return;
+      const blockSize = Math.max(8, Math.floor(Math.min(w, h) / 4));
+      const tempCanvas = document.createElement('canvas');
+      const cols = Math.max(1, Math.floor(w / blockSize));
+      const rows = Math.max(1, Math.floor(h / blockSize));
+      tempCanvas.width = cols;
+      tempCanvas.height = rows;
+
+      const tCtx = tempCanvas.getContext('2d');
+      tCtx.imageSmoothingEnabled = false;
+      tCtx.drawImage(sourceCanvas, x, y, w, h, 0, 0, cols, rows);
+
+      targetCtx.save();
+      targetCtx.imageSmoothingEnabled = false;
+      targetCtx.drawImage(tempCanvas, 0, 0, cols, rows, x, y, w, h);
+      targetCtx.restore();
+    }
+
+    function normalizeRect(p1, p2) {
+      return {
+        x: Math.min(p1.x, p2.x),
+        y: Math.min(p1.y, p2.y),
+        w: Math.abs(p2.x - p1.x),
+        h: Math.abs(p2.y - p1.y)
+      };
+    }
+
+    function getNormalizedPointerPos(evt) {
+      const rect = els.redactionCanvas.getBoundingClientRect();
+      const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+      const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+      return {
+        x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+      };
+    }
+
+    // Canvas Pointer Handlers
+    function onPointerDown(evt) {
+      evt.preventDefault();
+      const pos = getNormalizedPointerPos(evt);
+      state.isDrawing = true;
+      state.dragStart = pos;
+      state.dragCurrent = pos;
+    }
+
+    function onPointerMove(evt) {
+      const pos = getNormalizedPointerPos(evt);
+      els.cursorCoordBadge.textContent = `X:${pos.x.toFixed(2)} Y:${pos.y.toFixed(2)}`;
+      if (!state.isDrawing) return;
+      evt.preventDefault();
+      state.dragCurrent = pos;
+      redrawRedactionOverlay();
+    }
+
+    function onPointerUp() {
+      if (!state.isDrawing) return;
+      state.isDrawing = false;
+
+      const currentItem = state.items[state.activeIndex];
+      if (!currentItem) return;
+
+      const rect = normalizeRect(state.dragStart, state.dragCurrent);
+
+      // Click without dragging removes an existing mask underneath cursor
+      if (rect.w < 0.008 && rect.h < 0.008) {
+        const clickX = state.dragStart.x;
+        const clickY = state.dragStart.y;
+        const hitIndex = currentItem.boxes.findLastIndex(
+          b => clickX >= b.x && clickX <= b.x + b.w && clickY >= b.y && clickY <= b.y + b.h
+        );
+        if (hitIndex !== -1) {
+          currentItem.boxes.splice(hitIndex, 1);
+          els.boxCountBadge.textContent = `${currentItem.boxes.length} mask${currentItem.boxes.length === 1 ? '' : 's'}`;
+          renderQueueSidebar();
+          redrawRedactionOverlay();
+          showToast('Redaction mask removed.', 'info');
+          return;
+        }
+      } else {
+        currentItem.boxes.push({
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          style: state.redactionStyle
+        });
+        els.boxCountBadge.textContent = `${currentItem.boxes.length} mask${currentItem.boxes.length === 1 ? '' : 's'}`;
+        renderQueueSidebar();
+      }
+
+      redrawRedactionOverlay();
+    }
+
+    els.redactionCanvas.addEventListener('mousedown', onPointerDown);
+    els.redactionCanvas.addEventListener('mousemove', onPointerMove);
+    window.addEventListener('mousemove', (e) => { if (state.isDrawing) onPointerMove(e); });
+    window.addEventListener('mouseup', onPointerUp);
+
+    els.redactionCanvas.addEventListener('touchstart', onPointerDown, { passive: false });
+    els.redactionCanvas.addEventListener('touchmove', onPointerMove, { passive: false });
+    els.redactionCanvas.addEventListener('touchend', onPointerUp);
+
+    /**
+     * Batch Helper: Clone current image's redaction masks to all other images in the queue
+     */
+    els.applyBoxesToAllBtn.addEventListener('click', () => {
+      if (state.mode !== 'batch' || state.items.length < 2) {
+        showToast('Add at least 2 images to apply masks across the batch.', 'warn');
+        return;
+      }
+      const sourceBoxes = state.items[state.activeIndex].boxes;
+      if (!sourceBoxes.length) {
+        showToast('Draw at least one mask on the current image first.', 'warn');
+        return;
+      }
+
+      for (let i = 0; i < state.items.length; i++) {
+        if (i === state.activeIndex) continue;
+        state.items[i].boxes = sourceBoxes.map(b => ({ ...b }));
+      }
+
+      renderQueueSidebar();
+      showToast(`Copied ${sourceBoxes.length} mask(s) to all ${state.items.length} batch images.`, 'success');
+    });
+
+    /**
+     * Client-Side OCR Extraction via Tesseract.js v5 (with per-image word bounding-box caching)
+     */
+    async function extractOcrWordsForImageItem(item, itemLabel) {
+      if (Array.isArray(item.ocrWords)) {
+        return item.ocrWords;
+      }
+
+      if (typeof Tesseract === 'undefined') {
+        throw new Error('Tesseract.js OCR library is still loading. Please try again in a moment.');
+      }
+
+      const imgWidth = item.imgEl.naturalWidth;
+      const imgHeight = item.imgEl.naturalHeight;
+
+      const result = await Tesseract.recognize(item.imgEl, 'eng', {
+        logger: (m) => {
+          if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+            const pct = Math.round(m.progress * 100);
+            updateOcrProgress(pct, `OCR (${itemLabel}): ${pct}%`);
+          } else if (m.status) {
+            updateOcrProgress(10, `${itemLabel}: ${m.status}...`);
+          }
+        }
+      });
+
+      const words = (result?.data?.words || [])
+        .filter((w) => w.text && w.text.trim() && w.bbox)
+        .map((w) => {
+          const padX = 3;
+          const padY = 2;
+          const normX = Math.max(0, (w.bbox.x0 - padX) / imgWidth);
+          const normY = Math.max(0, (w.bbox.y0 - padY) / imgHeight);
+          const normW = Math.min(1 - normX, (w.bbox.x1 - w.bbox.x0 + padX * 2) / imgWidth);
+          const normH = Math.min(1 - normY, (w.bbox.y1 - w.bbox.y0 + padY * 2) / imgHeight);
+
+          return {
+            text: w.text.trim(),
+            normX,
+            normY,
+            normW,
+            normH
+          };
+        });
+
+      item.ocrWords = words;
+      return words;
+    }
+
+    function setOcrBusy(busy) {
+      state.isOcrBusy = busy;
+      els.autoScanPiiBtn.disabled = busy;
+      els.redactKeywordBtn.disabled = busy;
+      if (busy) {
+        els.ocrProgressWrapper.classList.remove('hidden');
+      } else {
+        els.ocrProgressWrapper.classList.add('hidden');
+      }
+    }
+
+    function updateOcrProgress(percent, statusLabel) {
+      els.ocrProgressBar.style.width = `${percent}%`;
+      els.ocrPercentText.textContent = `${percent}%`;
+      els.ocrStatusText.textContent = statusLabel;
+    }
+
+    /**
+     * Scans Image Batch items using cached Tesseract OCR word boxes (supports multi-word phrases & regexes)
+     */
+    async function scanImagesWithOcr(regexList, labelDescription, isCustomPhrase = false, rawPhrase = '') {
+      if (state.isOcrBusy) return;
+
+      const targetIndices = state.ocrScope === 'all'
+        ? state.items.map((_, idx) => idx)
+        : [state.activeIndex];
+
+      setOcrBusy(true);
+      let totalMatches = 0;
+
+      try {
+        for (let t = 0; t < targetIndices.length; t++) {
+          const idx = targetIndices[t];
+          const item = state.items[idx];
+          const itemLabel = `${t + 1}/${targetIndices.length}`;
+
+          const words = await extractOcrWordsForImageItem(item, itemLabel);
+
+          // 1. Single-word / token regex match
+          for (const w of words) {
+            const matched = regexList.some((rx) => {
+              rx.lastIndex = 0;
+              return rx.test(w.text);
+            });
+
+            if (matched) {
+              addUniqueBoxToItem(item, {
+                x: w.normX,
+                y: w.normY,
+                w: w.normW,
+                h: w.normH,
+                style: state.redactionStyle
+              }) && totalMatches++;
+            }
+          }
+
+          // 2. Multi-word sliding window match (for phrases like "Marcus Vance" or spaced phone/card numbers)
+          const phraseTokens = isCustomPhrase
+            ? rawPhrase.toLowerCase().split(/\s+/).filter(Boolean)
+            : [];
+
+          if (phraseTokens.length > 1 && words.length >= phraseTokens.length) {
+            for (let i = 0; i <= words.length - phraseTokens.length; i++) {
+              const slice = words.slice(i, i + phraseTokens.length);
+              const sliceJoined = slice.map((s) => s.text.toLowerCase()).join(' ');
+              if (sliceJoined.includes(phraseTokens.join(' '))) {
+                for (const matchedWord of slice) {
+                  addUniqueBoxToItem(item, {
+                    x: matchedWord.normX,
+                    y: matchedWord.normY,
+                    w: matchedWord.normW,
+                    h: matchedWord.normH,
+                    style: state.redactionStyle
+                  }) && totalMatches++;
+                }
+              }
+            }
+          }
+        }
+
+        const activeItem = state.items[state.activeIndex];
+        els.boxCountBadge.textContent = `${activeItem.boxes.length} mask${activeItem.boxes.length === 1 ? '' : 's'}`;
+        renderQueueSidebar();
+        redrawRedactionOverlay();
+
+        if (totalMatches > 0) {
+          showToast(`OCR masked ${totalMatches} ${labelDescription} across ${targetIndices.length} image(s).`, 'success');
+        } else {
+          showToast(`No new ${labelDescription} detected via OCR.`, 'warn');
+        }
+      } catch (err) {
+        console.error(err);
+        showToast('OCR scan error: ' + err.message, 'error');
+      } finally {
+        setOcrBusy(false);
+      }
+    }
+
+    function addUniqueBoxToItem(item, newBox) {
+      const isDuplicate = item.boxes.some(
+        (b) => Math.abs(b.x - newBox.x) < 0.006 && Math.abs(b.y - newBox.y) < 0.006
+      );
+      if (!isDuplicate) {
+        item.boxes.push(newBox);
+        return true;
+      }
+      return false;
+    }
+
+    /**
+     * Auto-PII & Custom Phrase Scanner across all PDF pages
+     */
+    async function scanPdfForMatches(regexList, labelDescription) {
+      if (state.mode !== 'pdf' || !state.pdfDoc) return;
+
+      let totalMatches = 0;
+
+      for (let i = 0; i < state.items.length; i++) {
+        const item = state.items[i];
+        const page = await state.pdfDoc.getPage(item.pageNum);
+        const viewport = page.getViewport({ scale: 1.0 });
+        const textContent = await page.getTextContent();
+
+        for (const textItem of textContent.items) {
+          const text = textItem.str;
+          if (!text || !text.trim()) continue;
+
+          const matched = regexList.some(rx => {
+            rx.lastIndex = 0;
+            return rx.test(text);
+          });
+
+          if (matched) {
+            const tx = pdfjsLib.Util.transform(viewport.transform, textItem.transform);
+            const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(tx[3]) || 12;
+            const itemWidth = textItem.width * viewport.scale;
+
+            const normX = Math.max(0, (tx[4] - 2) / viewport.width);
+            const normY = Math.max(0, (tx[5] - fontHeight * 0.88) / viewport.height);
+            const normW = Math.min(1 - normX, (itemWidth + 4) / viewport.width);
+            const normH = Math.min(1 - normY, (fontHeight * 1.2) / viewport.height);
+
+            if (addUniqueBoxToItem(item, {
+              x: normX,
+              y: normY,
+              w: normW,
+              h: normH,
+              style: state.redactionStyle
+            })) {
+              totalMatches++;
+            }
+          }
+        }
+      }
+
+      const activeItem = state.items[state.activeIndex];
+      els.boxCountBadge.textContent = `${activeItem.boxes.length} mask${activeItem.boxes.length === 1 ? '' : 's'}`;
+      renderQueueSidebar();
+      redrawRedactionOverlay();
+
+      if (totalMatches > 0) {
+        showToast(`Masked ${totalMatches} ${labelDescription} across ${state.items.length} page(s).`, 'success');
+      } else {
+        showToast(`No new ${labelDescription} found in text layer.`, 'warn');
+      }
+    }
+
+    els.autoScanPiiBtn.addEventListener('click', () => {
+      const piiPatterns = [
+        /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,                 // Emails
+        /(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g,       // Phone numbers
+        /\b\d{3}-\d{2}-\d{4}\b/g,                                         // SSN
+        /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g,                               // 12-digit Aadhaar / IDs
+        /\b(?:\d[ -]*?){13,16}\b/g,                                       // Credit/Debit cards
+        /\b[A-Z]{2}\d{2}[A-Z0-9]{10,24}\b/g,                              // IBAN / Bank accounts
+        /\b[A-Z]{2,4}-\d{3,6}-\d{2,6}\b/g,                                // Badge / Serial IDs
+        /\b(?:[0-9A-Fa-f]{2}[:-]){5}(?:[0-9A-Fa-f]{2})\b/g,               // MAC addresses
+        /(?=.*[A-Za-z])(?=.*\d)(?=.*[@#$!%*?&])[A-Za-z\d@#$!%*?&]{8,}/g  // Passwords / Tokens
+      ];
+
+      if (state.mode === 'pdf') {
+        scanPdfForMatches(piiPatterns, 'sensitive PII items');
+      } else if (state.mode === 'batch') {
+        scanImagesWithOcr(piiPatterns, 'sensitive PII items', false);
+      }
+    });
+
+    els.redactKeywordBtn.addEventListener('click', () => {
+      const raw = els.customKeywordInput.value.trim();
+      if (!raw) {
+        showToast('Enter a word or phrase to mask.', 'warn');
+        return;
+      }
+      const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regexList = [new RegExp(escaped, 'gi')];
+
+      if (state.mode === 'pdf') {
+        scanPdfForMatches(regexList, `matches for "${raw}"`);
+      } else if (state.mode === 'batch') {
+        scanImagesWithOcr(regexList, `matches for "${raw}"`, true, raw);
+      }
+    });
+
+    els.customKeywordInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        els.redactKeywordBtn.click();
+      }
+    });
+
+    // OCR Scope Toggle Buttons (Current Image vs All Batch Images)
+    els.ocrScopeCurrentBtn.addEventListener('click', () => {
+      state.ocrScope = 'current';
+      els.ocrScopeCurrentBtn.className = 'px-2 py-0.5 rounded-md font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.ocrScopeAllBtn.className = 'px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+    els.ocrScopeAllBtn.addEventListener('click', () => {
+      state.ocrScope = 'all';
+      els.ocrScopeAllBtn.className = 'px-2 py-0.5 rounded-md font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.ocrScopeCurrentBtn.className = 'px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+          if (matched) {
+            const tx = pdfjsLib.Util.transform(viewport.transform, textItem.transform);
+            const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(tx[3]) || 12;
+            const itemWidth = textItem.width * viewport.scale;
+
+            const normX = Math.max(0, (tx[4] - 2) / viewport.width);
+            const normY = Math.max(0, (tx[5] - fontHeight * 0.88) / viewport.height);
+            const normW = Math.min(1 - normX, (itemWidth + 4) / viewport.width);
+            const normH = Math.min(1 - normY, (fontHeight * 1.2) / viewport.height);
+
+            const isDuplicate = item.boxes.some(
+              b => Math.abs(b.x - normX) < 0.005 && Math.abs(b.y - normY) < 0.005
+            );
+
+            if (!isDuplicate) {
+              item.boxes.push({
+                x: normX,
+                y: normY,
+                w: normW,
+                h: normH,
+                style: state.redactionStyle
+              });
+              totalMatches++;
+            }
+          }
+        }
+      }
+
+      const activeItem = state.items[state.activeIndex];
+      els.boxCountBadge.textContent = `${activeItem.boxes.length} mask${activeItem.boxes.length === 1 ? '' : 's'}`;
+      renderQueueSidebar();
+      redrawRedactionOverlay();
+
+      if (totalMatches > 0) {
+        showToast(`Masked ${totalMatches} ${labelDescription} across ${state.items.length} page(s).`, 'success');
+      } else {
+        showToast(`No new ${labelDescription} found in text layer.`, 'warn');
+      }
+    }
+
+    els.autoScanPiiBtn.addEventListener('click', () => {
+      const piiPatterns = [
+        /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+        /(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g,
+        /\b\d{3}-\d{2}-\d{4}\b/g,
+        /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g,
+        /\b(?:\d[ -]*?){13,16}\b/g
+      ];
+      scanPdfForMatches(piiPatterns, 'sensitive PII items');
+    });
+
+    els.redactKeywordBtn.addEventListener('click', () => {
+      const raw = els.customKeywordInput.value.trim();
+      if (!raw) {
+        showToast('Enter a word or phrase to mask.', 'warn');
+        return;
+      }
+      const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      scanPdfForMatches([new RegExp(escaped, 'gi')], `matches for "${raw}"`);
+    });
+
+    /**
+     * Helper: Renders an Image item onto an offscreen canvas, burns its redaction boxes,
+     * and returns a clean metadata-free Blob or DataURL.
+     */
+    function rasterizeCleanImageItem(item, format = 'jpeg', quality = 0.92) {
+      return new Promise((resolve) => {
+        const offCanvas = document.createElement('canvas');
+        offCanvas.width = item.imgEl.naturalWidth;
+        offCanvas.height = item.imgEl.naturalHeight;
+        const ctx = offCanvas.getContext('2d');
+
+        // White background fill in case transparent PNG is exported as JPEG
+        if (format === 'jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+        }
+
+        ctx.drawImage(item.imgEl, 0, 0);
+        burnBoxesOntoCanvas(offCanvas, ctx, item.boxes);
+
+        const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+        const dataUrl = offCanvas.toDataURL(mime, quality);
+
+        offCanvas.toBlob((blob) => {
+          offCanvas.width = 0;
+          offCanvas.height = 0;
+          resolve({ blob, dataUrl, width: item.imgEl.naturalWidth, height: item.imgEl.naturalHeight });
+        }, mime, quality);
+      });
+    }
+
+    function getQualityConfig() {
+      const val = parseFloat(els.dpiSelect.value) || 2.0;
+      if (val <= 1.5) return { dpiScale: 1.5, jpegQuality: 0.85 };
+      if (val >= 3.0) return { dpiScale: 3.0, jpegQuality: 0.95 };
+      return { dpiScale: 2.0, jpegQuality: 0.92 };
+    }
+
+    /**
+     * Export 1: Single Clean Metadata-Free PDF (from PDF source)
+     */
+    async function exportSingleCleanPdf() {
+      setExportBusy(true);
+      const { dpiScale, jpegQuality } = getQualityConfig();
+      const wipeMeta = els.wipeMetadataToggle.checked;
+      const baseName = state.originalPdfName.replace(/\.[^/.]+$/, '') || 'document';
+
+      try {
+        const { PDFDocument } = PDFLib;
+        const cleanDoc = await PDFDocument.create();
+        if (wipeMeta) applyWipedPdfMetadata(cleanDoc);
+
+        for (let i = 0; i < state.items.length; i++) {
+          const item = state.items[i];
+          const pct = Math.round((i / state.items.length) * 85);
+          updateProgress(pct, `Flattening page ${i + 1} of ${state.items.length}...`);
+
+          const page = await state.pdfDoc.getPage(item.pageNum);
+          const viewport = page.getViewport({ scale: dpiScale });
+
+          const offCanvas = document.createElement('canvas');
+          offCanvas.width = viewport.width;
+          offCanvas.height = viewport.height;
+          const ctx = offCanvas.getContext('2d');
+
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          burnBoxesOntoCanvas(offCanvas, ctx, item.boxes);
+
+          const jpgDataUrl = offCanvas.toDataURL('image/jpeg', jpegQuality);
+          const embeddedImg = await cleanDoc.embedJpg(jpgDataUrl);
+
+          const origViewport = page.getViewport({ scale: 1.0 });
+          const newPage = cleanDoc.addPage([origViewport.width, origViewport.height]);
+          newPage.drawImage(embeddedImg, {
+            x: 0,
+            y: 0,
+            width: origViewport.width,
+            height: origViewport.height
+          });
+
+          offCanvas.width = 0;
+          offCanvas.height = 0;
+        }
+
+        updateProgress(95, 'Sealing clean PDF container...');
+        const cleanPdfBytes = await cleanDoc.save();
+        const blob = new Blob([cleanPdfBytes], { type: 'application/pdf' });
+        triggerDownload(blob, `scrubbed_${baseName}.pdf`);
+        finishExportUI('Clean metadata-free PDF downloaded!');
+      } catch (err) {
+        console.error(err);
+        showToast('PDF export error: ' + err.message, 'error');
+        setExportBusy(false);
+      }
+    }
+
+    /**
+     * Export 2: Batch Images as Clean ZIP Archive via JSZip
+     */
+    async function exportBatchAsCleanZip() {
+      setExportBusy(true);
+      const { jpegQuality } = getQualityConfig();
+      const format = els.imageFormatSelect.value === 'png' ? 'png' : 'jpeg';
+      const ext = format === 'png' ? 'png' : 'jpg';
+
+      try {
+        const zip = new JSZip();
+
+        for (let i = 0; i < state.items.length; i++) {
+          const item = state.items[i];
+          const pct = Math.round((i / state.items.length) * 80);
+          updateProgress(pct, `Scrubbing image ${i + 1} of ${state.items.length}...`);
+
+          const { blob } = await rasterizeCleanImageItem(item, format, jpegQuality);
+          const cleanBase = item.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+          const paddedIndex = String(i + 1).padStart(2, '0');
+          zip.file(`scrubbed_${paddedIndex}_${cleanBase}.${ext}`, blob);
+        }
+
+        updateProgress(90, 'Compressing clean ZIP archive...');
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        triggerDownload(zipBlob, `DocuScrub_Clean_Batch_${state.items.length}files.zip`);
+        finishExportUI(`Exported ${state.items.length} EXIF-wiped images in ZIP!`);
+      } catch (err) {
+        console.error(err);
+        showToast('ZIP export error: ' + err.message, 'error');
+        setExportBusy(false);
+      }
+    }
+
+    /**
+     * Export 3: Merge Batch Images into a Single Clean Metadata-Wiped PDF via pdf-lib
+     */
+    async function exportBatchAsMergedPdf() {
+      setExportBusy(true);
+      const { jpegQuality } = getQualityConfig();
+      const wipeMeta = els.wipeMetadataToggle.checked;
+
+      try {
+        const { PDFDocument } = PDFLib;
+        const cleanDoc = await PDFDocument.create();
+        if (wipeMeta) applyWipedPdfMetadata(cleanDoc);
+
+        for (let i = 0; i < state.items.length; i++) {
+          const item = state.items[i];
+          const pct = Math.round((i / state.items.length) * 85);
+          updateProgress(pct, `Embedding image ${i + 1} of ${state.items.length} into PDF...`);
+
+          const { dataUrl, width, height } = await rasterizeCleanImageItem(item, 'jpeg', jpegQuality);
+          const embeddedImg = await cleanDoc.embedJpg(dataUrl);
+          const page = cleanDoc.addPage([width, height]);
+          page.drawImage(embeddedImg, { x: 0, y: 0, width, height });
+        }
+
+        updateProgress(95, 'Sealing merged PDF...');
+        const pdfBytes = await cleanDoc.save();
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        triggerDownload(blob, `DocuScrub_Merged_${state.items.length}pages.pdf`);
+        finishExportUI(`Merged ${state.items.length} scrubbed images into clean PDF!`);
+      } catch (err) {
+        console.error(err);
+        showToast('Merged PDF error: ' + err.message, 'error');
+        setExportBusy(false);
+      }
+    }
+
+    function applyWipedPdfMetadata(pdfDoc) {
+      pdfDoc.setTitle('');
+      pdfDoc.setAuthor('');
+      pdfDoc.setSubject('');
+      pdfDoc.setKeywords([]);
+      pdfDoc.setProducer('');
+      pdfDoc.setCreator('');
+      pdfDoc.setCreationDate(new Date(0));
+      pdfDoc.setModificationDate(new Date(0));
+    }
+
+    function burnBoxesOntoCanvas(canvas, ctx, boxes) {
+      for (const box of boxes) {
+        const px = box.x * canvas.width;
+        const py = box.y * canvas.height;
+        const pw = box.w * canvas.width;
+        const ph = box.h * canvas.height;
+
+        if (box.style === 'pixelate') {
+          applyPixelateEffect(canvas, ctx, px, py, pw, ph);
+        } else {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(px, py, pw, ph);
+        }
+      }
+    }
+
+    function setExportBusy(busy) {
+      els.exportCleanPdfBtn.disabled = busy;
+      els.exportBatchZipBtn.disabled = busy;
+      els.exportBatchPdfBtn.disabled = busy;
+      if (busy) {
+        els.exportProgressWrapper.classList.remove('hidden');
+      } else {
+        els.exportProgressWrapper.classList.add('hidden');
+      }
+    }
+
+    function updateProgress(percent, label) {
+      els.exportProgressBar.style.width = `${percent}%`;
+      els.exportPercentText.textContent = `${percent}%`;
+      els.exportStatusText.textContent = label;
+    }
+
+    function finishExportUI(msg) {
+      updateProgress(100, 'Complete!');
+      showToast(msg, 'success');
+      setTimeout(() => setExportBusy(false), 1200);
+    }
+
+    function triggerDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    // Event Listeners
+    els.browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      els.fileInput.click();
+    });
+
+    els.dropZone.addEventListener('click', () => els.fileInput.click());
+
+    els.fileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files.length) {
+        handleIncomingFiles(e.target.files, false);
+      }
+    });
+
+    els.addMoreImagesBtn.addEventListener('click', () => els.appendImagesInput.click());
+    els.appendImagesInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files.length) {
+        handleIncomingFiles(e.target.files, true);
+        els.appendImagesInput.value = '';
+      }
+    });
+
+    els.dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      els.dropZone.classList.add('border-cyan-400', 'bg-obsidian-850');
+    });
+
+    els.dropZone.addEventListener('dragleave', () => {
+      els.dropZone.classList.remove('border-cyan-400', 'bg-obsidian-850');
+    });
+
+    els.dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      els.dropZone.classList.remove('border-cyan-400', 'bg-obsidian-850');
+      if (e.dataTransfer.files && e.dataTransfer.files.length) {
+        handleIncomingFiles(e.dataTransfer.files, false);
+      }
+    });
+
+    els.loadSampleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      generateSampleSensitivePdf();
+    });
+
+    els.loadSampleBatchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      generateSampleImageBatch();
+    });
+
+    els.resetAppBtn.addEventListener('click', () => {
+      state.mode = null;
+      state.pdfDoc = null;
+      state.items = [];
+      state.activeIndex = 0;
+      els.fileInput.value = '';
+      els.workspaceSection.classList.add('hidden');
+      els.resetAppBtn.classList.add('hidden');
+      els.addMoreImagesBtn.classList.add('hidden');
+      els.uploadSection.classList.remove('hidden');
+    });
+
+    els.prevPageBtn.addEventListener('click', async () => {
+      if (state.activeIndex > 0) {
+        state.activeIndex--;
+        renderQueueSidebar();
+        await renderCurrentView();
+      }
+    });
+
+    els.nextPageBtn.addEventListener('click', async () => {
+      if (state.activeIndex < state.items.length - 1) {
+        state.activeIndex++;
+        renderQueueSidebar();
+        await renderCurrentView();
+      }
+    });
+
+    els.zoomOutBtn.addEventListener('click', () => {
+      state.zoomLevel = Math.max(0.5, +(state.zoomLevel - 0.15).toFixed(2));
+      applyZoomTransform();
+    });
+
+    els.zoomInBtn.addEventListener('click', () => {
+      state.zoomLevel = Math.min(2.0, +(state.zoomLevel + 0.15).toFixed(2));
+      applyZoomTransform();
+    });
+
+    els.modeBlackBtn.addEventListener('click', () => {
+      state.redactionStyle = 'black';
+      els.modeBlackBtn.className = 'px-2 py-1 rounded-md text-[11px] font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.modePixelBtn.className = 'px-2 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+    els.modePixelBtn.addEventListener('click', () => {
+      state.redactionStyle = 'pixelate';
+      els.modePixelBtn.className = 'px-2 py-1 rounded-md text-[11px] font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+      els.modeBlackBtn.className = 'px-2 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+    });
+
+    els.undoBoxBtn.addEventListener('click', () => {
+      const currentItem = state.items[state.activeIndex];
+      if (currentItem && currentItem.boxes.length > 0) {
+        currentItem.boxes.pop();
+        els.boxCountBadge.textContent = `${currentItem.boxes.length} mask${currentItem.boxes.length === 1 ? '' : 's'}`;
+        renderQueueSidebar();
+        redrawRedactionOverlay();
+      }
+    });
+
+    els.clearPageBoxesBtn.addEventListener('click', () => {
+      const currentItem = state.items[state.activeIndex];
+      if (!currentItem) return;
+      currentItem.boxes = [];
+      els.boxCountBadge.textContent = '0 masks';
+      renderQueueSidebar();
+      redrawRedactionOverlay();
+      showToast(`Cleared all redaction masks on ${currentItem.name}.`, 'info');
+    });
+
+    els.imageFormatSelect.addEventListener('change', updateBatchTargetPreview);
+    els.exportCleanPdfBtn.addEventListener('click', exportSingleCleanPdf);
+    els.exportBatchZipBtn.addEventListener('click', exportBatchAsCleanZip);
+    els.exportBatchPdfBtn.addEventListener('click', exportBatchAsMergedPdf);
+  </script>
+</body>
+</html>
